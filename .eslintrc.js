@@ -29,6 +29,10 @@ module.exports = {
   },
   overrides: [
     {
+      files: ['test/unit/*.mjs'],
+      env: { node: true },
+    },
+    {
       files: ['build.mjs'],
       rules: {
         'import/no-extraneous-dependencies': 'off',

@@ -251,10 +251,13 @@ export async function fetchIndex(indexFile, pageSize = 500) {
   }
 
   window.index[indexFile].promise = handleIndex(window.index[indexFile].offset);
-  const newIndex = await (window.index[indexFile].promise);
-  window.index[indexFile] = newIndex;
-
-  return newIndex;
+  try {
+    const newIndex = await window.index[indexFile].promise;
+    window.index[indexFile] = newIndex;
+    return newIndex;
+  } finally {
+    window.index[indexFile].promise = null;
+  }
 }
 
 /**
