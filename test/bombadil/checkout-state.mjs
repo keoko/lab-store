@@ -1,5 +1,8 @@
 import { extract } from '@antithesishq/bombadil/browser';
-import { serverAddresses, serverCart } from './checkout-fuzz-policy.mjs';
+import {
+  addressSaveFlag, serverAddressBook, serverAddresses, serverCart,
+} from './checkout-fuzz-policy.mjs';
+import { checkoutMode } from './checkout-policy.mjs';
 
 export const checkoutState = extract(({ document, window }) => {
   let quantity = 0;
@@ -16,13 +19,23 @@ export const checkoutState = extract(({ document, window }) => {
     path: window.location.pathname,
     quantity,
     seeded: window.sessionStorage.getItem('bombadil-checkout-seeded') === 'true',
+    customerMode: checkoutMode(window).customer,
+    customerCreated: Boolean(window.sessionStorage.getItem('bombadil-customer-created')),
+    customerReady: Boolean(window.sessionStorage.getItem('bombadil-customer-ready')),
+    // A setup still running in the page (custom actions may be abandoned while it continues).
+    customerSeeding: Boolean(window.sessionStorage.getItem('bombadil-customer-seeding')),
+    customerAttempts: Number(window.sessionStorage.getItem('bombadil-customer-attempts') || 0),
+    customerError: window.sessionStorage.getItem('bombadil-customer-error') || '',
+    signedIn: document.cookie.includes('auth_dropin_user_token='),
+    cartId: /(?:^|;\s*)DROPIN__CART__CART-ID=[^;]+/.test(document.cookie),
     prepared: preparedAt > 0,
     preparedAge: preparedAt ? Date.now() - preparedAt : 0,
     attempted: attemptedAt > 0,
     orderNumber: window.sessionStorage.getItem('bombadil-order-number') || '',
     orderCount: Number(window.sessionStorage.getItem('bombadil-order-count') || 0),
     cartReady: document.querySelector('.commerce-cart')?.dataset.blockStatus === 'loaded',
-    checkoutReady: Boolean(document.querySelector('#customer-email, .checkout__shipping-form input')),
+    checkoutReady: Boolean(document.querySelector('#customer-email, .checkout__shipping-form input, '
+      + '.checkout__billing-form input')),
     termsAccepted: terms.every((term) => term.checked),
     offlinePayment: Boolean(document.querySelector('input[name="payment-method"][value="checkmo"]:checked')),
     shippingSelected: Boolean(document.querySelector('input[name="shipping-method"]:checked')),
@@ -64,6 +77,10 @@ export function backendProbe(window) {
     addresses: null,
     lastMethodErrorAt: -1,
     cart: {},
+    addressBook: null,
+    saveFlagMismatches: [],
+    saveBoxChangedAt: { shipping: -Infinity, billing: -Infinity },
+    saveBoxChecked: { shipping: null, billing: null },
     visibleFeedback: [],
     feedbackAppearedAt: [],
   };
@@ -80,10 +97,26 @@ export function backendProbe(window) {
     });
     if (probe.backendErrors.length > 20) probe.backendErrors.shift();
   };
+  const saveBox = (kind) => document.querySelector(`.checkout__${kind}-form input[name="saveAddressBook"]`);
+  // An address save must send the "save in address book" checkbox state, unless the checkbox
+  // changed within the last 1.5 s: the drop-in debounces saves by about a second and sends the
+  // last valid form snapshot, which can predate a later toggle.
+  const checkSaveFlag = (args) => {
+    const sent = typeof args[1]?.body === 'string' ? addressSaveFlag(args[1].body) : null;
+    const box = sent && saveBox(sent.kind);
+    const at = window.performance.now();
+    if (box && box.checked !== sent.save && at - probe.saveBoxChangedAt[sent.kind] > 1500) {
+      probe.saveFlagMismatches.push({
+        at: Math.round(at), kind: sent.kind, sent: sent.save, checked: box.checked,
+      });
+      if (probe.saveFlagMismatches.length > 5) probe.saveFlagMismatches.shift();
+    }
+  };
   const original = window.fetch;
   window.fetch = async (...args) => {
     probe.inFlight += 1;
     const graphql = String(args[0]?.url || args[0]).includes('graphql');
+    if (graphql) checkSaveFlag(args);
     try {
       const response = await original.apply(window, args);
       const at = window.performance.now();
@@ -96,6 +129,10 @@ export function backendProbe(window) {
             probe.addresses = { at, operation: operationName(args), ...addresses };
           }
           const operation = operationName(args);
+          const book = serverAddressBook(body);
+          if (book && (!probe.addressBook || probe.addressBook.at <= at)) {
+            probe.addressBook = { at, entries: book };
+          }
           Object.entries(serverCart(body)).forEach(([key, value]) => {
             if (!probe.cart[key] || probe.cart[key].at <= at) probe.cart[key] = { at, value };
           });
@@ -123,6 +160,15 @@ export function backendProbe(window) {
   };
   const poll = () => {
     const now = window.performance.now();
+    ['shipping', 'billing'].forEach((kind) => {
+      const checked = saveBox(kind)?.checked ?? null;
+      if (checked !== probe.saveBoxChecked[kind]) {
+        // A checkbox appearing or disappearing is not a toggle.
+        const toggled = checked !== null && probe.saveBoxChecked[kind] !== null;
+        if (toggled) probe.saveBoxChangedAt[kind] = now;
+        probe.saveBoxChecked[kind] = checked;
+      }
+    });
     const texts = [...new Set([...document.querySelectorAll(feedbackSelector)]
       .filter((element) => element.getBoundingClientRect().height > 0)
       .map((element) => element.textContent.trim())
@@ -136,6 +182,10 @@ export function backendProbe(window) {
     }
     probe.visibleFeedback = texts;
   };
+  document.addEventListener('change', (event) => {
+    const kind = ['shipping', 'billing'].find((name) => event.target === saveBox(name));
+    if (kind) probe.saveBoxChangedAt[kind] = window.performance.now();
+  }, true);
   poll();
   window.setInterval(poll, 100);
   return probe;

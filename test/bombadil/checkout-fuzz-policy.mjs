@@ -5,10 +5,13 @@ export const checkoutFieldIds = [
   'reference-number',
 ];
 export const methodRadioNames = ['shipping-method', 'payment-method'];
+export const savedAddressRadioNames = ['selectedShippingAddress', 'selectedBillingAddress'];
 
 export const toggleSelectors = [
   'input[name="checkout-bill-to-shipping-address__checkbox"]',
   '.checkout__terms-and-conditions input[type="checkbox"][name="default"]',
+  '.checkout__shipping-form input[type="checkbox"][name="saveAddressBook"]',
+  '.checkout__billing-form input[type="checkbox"][name="saveAddressBook"]',
 ];
 
 export function fieldValues(id) {
@@ -46,6 +49,50 @@ export function addressKey(address) {
     address.telephone ?? null].map((value) => (value == null ? null : String(value))));
 }
 
+// The same comparable fields for a saved customer address (address book format).
+export function savedAddressKey(address) {
+  if (!address || typeof address !== 'object') return null;
+  return addressKey({
+    ...address,
+    region: { code: address.region?.region_code ?? null },
+    country: { code: address.country_code ?? null },
+  });
+}
+
+// The customer's saved addresses from a GraphQL body, as `[{id, key}]` sorted by id, or null
+// when the body has no full address list.
+export function serverAddressBook(body) {
+  const stack = [body?.data];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node && typeof node === 'object') {
+      if (Array.isArray(node.addresses) && node.addresses.every((address) => address
+        && 'id' in address && 'street' in address && 'firstname' in address)) {
+        return node.addresses
+          .map((address) => ({ id: String(address.id), key: savedAddressKey(address) }))
+          .sort((a, b) => Number(a.id) - Number(b.id));
+      }
+      stack.push(...Object.values(node));
+    }
+  }
+  return null;
+}
+
+// The address kind and `save_in_address_book` flag of an address mutation request body, or
+// null when it sends no new address (for example a saved `customer_address_id`).
+export function addressSaveFlag(requestBody) {
+  let variables;
+  try {
+    variables = JSON.parse(requestBody)?.variables;
+  } catch {
+    return null;
+  }
+  const kinds = [['shipping', variables?.shippingAddress], ['billing', variables?.billingAddress]];
+  const [kind, input] = kinds.find(([, value]) => value?.address
+    && 'save_in_address_book' in value.address) || [];
+  return kind ? { kind, save: input.address.save_in_address_book === true } : null;
+}
+
 // Full billing and shipping addresses from a cart in a GraphQL body. Partial carts (the
 // guest cart query returns only country, region and postcode) yield null.
 export function serverAddresses(body) {
@@ -65,7 +112,8 @@ export function serverAddresses(body) {
 }
 
 // Cart selections and total from a GraphQL body. Only fields present in the response are
-// returned: `shipping` is `{code, amount}` ("carrier - method", matching the radio value) or
+// returned: `isVirtual` is a boolean, `shipping` is `{code, amount}` ("carrier - method",
+// matching the radio value) or
 // null, `payment` is a method code or null, and `grandTotal` is a number or null.
 export function serverCart(body) {
   const cart = {};
@@ -75,6 +123,9 @@ export function serverCart(body) {
     if (node && typeof node === 'object') {
       if (!('grandTotal' in cart) && node.prices && 'grand_total' in node.prices) {
         cart.grandTotal = node.prices.grand_total?.value ?? null;
+      }
+      if (!('isVirtual' in cart) && typeof node.is_virtual === 'boolean') {
+        cart.isVirtual = node.is_virtual;
       }
       if (!('payment' in cart) && 'selected_payment_method' in node) {
         cart.payment = node.selected_payment_method?.code || null;

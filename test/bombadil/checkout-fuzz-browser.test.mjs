@@ -19,6 +19,7 @@ const phoneRejection = 'The shipping address contains invalid data: Invalid Phon
 // `afterResponse` in the page. Returns the exit code and violations.
 async function runProbeFixture(context, {
   graphql, markup = '', afterResponse = '', properties,
+  requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
 }) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
@@ -40,7 +41,7 @@ async function runProbeFixture(context, {
       setTimeout(async () => {
         const response = await fetch('/graphql', {
           method: 'POST',
-          body: 'mutation setShippingAddressOnCart { x }',
+          body: ${JSON.stringify(requestBody)},
         });
         const body = await response.json();
         ${afterResponse}
@@ -59,7 +60,7 @@ async function runProbeFixture(context, {
   `);
   const result = await new Promise((resolve) => {
     const child = spawn(binary, [
-      'browser', 'test', '--headless', '--time-limit', '9s', '--output-path', trace,
+      'browser', 'test', '--headless', '--time-limit', timeLimit, '--output-path', trace,
       `http://127.0.0.1:${server.address().port}/`, spec,
     ]);
     let output = '';
@@ -78,6 +79,106 @@ async function runProbeFixture(context, {
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
+
+const savedAddress = (id, city) => ({
+  id,
+  firstname: 'Saved',
+  lastname: city,
+  street: [`${id} Saved Street`],
+  city,
+  postcode: '78758',
+  country_code: 'US',
+  telephone: '2025550100',
+  region: { region_code: 'TX' },
+});
+const asCartAddress = ({ id: _id, ...address }) => ({
+  ...address, region: { code: 'TX' }, country: { code: 'US' }, company: null,
+});
+const book = [savedAddress(1, 'Austin'), savedAddress(2, 'Dallas')];
+const baseline = JSON.stringify(book.map((address) => ({
+  id: String(address.id),
+  key: JSON.stringify(['Saved', address.lastname, `${address.id} Saved Street`, address.city,
+    '78758', 'TX', 'US', '2025550100']),
+})));
+
+// Saved address 2 is selected for shipping; the server reports `onCart` and `addresses`.
+async function checkSavedAddress(context, { onCart, addresses = book }) {
+  const radio = (value) => `<label><input type="radio" name="selectedShippingAddress"
+    value="${value}" ${value === '2' ? 'checked' : ''}> ${value}</label>`;
+  const result = await runProbeFixture(context, {
+    graphql: {
+      data: {
+        customer: { addresses },
+        cart: {
+          billing_address: asCartAddress(onCart),
+          shipping_addresses: [asCartAddress(onCart)],
+        },
+      },
+    },
+    markup: `<div class="checkout__shipping-form">${['1', '2', '0'].map(radio).join('')}</div>
+      <label><input type="checkbox" name="checkout-bill-to-shipping-address__checkbox" checked>
+      Bill to shipping</label>
+      <script>sessionStorage.setItem('bombadil-address-book', ${JSON.stringify(baseline)});</script>`,
+    properties: ['selectedSavedAddressIsUsed', 'addressBookIsUnchanged'],
+  });
+  assert.ok(result.backend.some((value) => value?.addressBook), 'The fixture must observe the address book.');
+  return result;
+}
+
+test('a selected saved address on the cart and an unchanged address book pass', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkSavedAddress(context, { onCart: book[1] });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('a different cart address than the selected saved one fails only that property', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkSavedAddress(context, { onCart: book[0] });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['selectedSavedAddressIsUsed']);
+});
+
+test('an address book that differs from the seeded one fails only that property', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkSavedAddress(context, {
+    onCart: book[1], addresses: [...book, savedAddress(3, 'Houston')],
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['addressBookIsUnchanged']);
+});
+
+test('an address save that drops a stable "save in address book" tick fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await runProbeFixture(context, {
+    graphql: { data: { ok: true } },
+    requestBody: JSON.stringify({
+      query: 'mutation setShippingAddressOnCart { x }',
+      variables: { shippingAddress: { address: { city: 'Austin', save_in_address_book: false } } },
+    }),
+    markup: `<form class="checkout__shipping-form"><label>
+      <input type="checkbox" name="saveAddressBook" checked> Save</label></form>`,
+    properties: ['saveInAddressBookIsSent'],
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['saveInAddressBookIsSent']);
+});
+
+test('a shipping form shown for a virtual cart fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await runProbeFixture(context, {
+    graphql: { data: { cart: { is_virtual: true } } },
+    markup: `<script>history.replaceState(null, '', '/checkout');</script>
+      <div class="checkout__shipping-form"><input id="shipping_firstname"></div>`,
+    properties: ['shippingStepMatchesCart'],
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['shippingStepMatchesCart']);
+});
 
 const errorHint = '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>';
 
@@ -194,6 +295,8 @@ async function checkCartSelections(context, {
         ${total === 45 ? '$15.00' : 'Free'}</span></div>
         <div class="cart-order-summary__total">Total $${total}.00</div>${extraMarkup}`,
     properties: ['selectedMethodsMatchServer', 'summaryMatchesServer'],
+    // selectedMethodsMatchServer waits up to 10 seconds.
+    timeLimit: '14s',
   });
   assert.ok(result.backend.some((value) => value?.cart?.payment), 'The fixture must observe the cart.');
   return result;

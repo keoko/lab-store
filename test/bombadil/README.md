@@ -110,10 +110,11 @@ Longer individual runs give debounced updates time to settle; more short runs
 exercise fresh starting states. No fixed number of tests or coverage is promised.
 
 **Campaigns never place orders.** `--allow-order` and `--verify-order-data` are
-rejected with `--fuzz`. No generic clicks, keyboard submits, hosted payments,
-authentication or account creation are generated. Only `/cart` and `/checkout`
-navigation is permitted. The separate opt-in smoke modes still support one order.
-Guest carts and synthetic address changes remain on the sandbox.
+rejected with `--fuzz`. No generic clicks, keyboard submits or hosted payments
+are generated; authentication and account creation happen only in the
+`--customer new` seed below. Only `/cart` and `/checkout` navigation is permitted.
+The separate opt-in smoke modes still support one order (guest only).
+Guest carts, throwaway customers and synthetic address changes remain on the sandbox.
 
 Shared console, exception, readiness and cart-consistency checks run throughout;
 additional properties reject negative/nonfinite cart amounts, order attempts,
@@ -188,6 +189,57 @@ A five-minute live campaign with free/flat-rate shipping and four offline paymen
 methods clicked every method and found no mismatches (67 states with a saved
 payment method to compare, 383 summary states).
 
+### Registered customers and virtual carts
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --customer new
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --sku <virtual-sku>
+```
+
+`--customer new` (default `guest`) makes each run create a throwaway customer
+`bombadil+<time>-<random>@example.invalid` on `/cart`, with a random password that
+never leaves the browser. Bombadil picks 0, 1 or 2 saved addresses (Austin as the
+default, Dallas). The seed signs in, records the address book as the run's
+baseline and reloads. Bombadil may abandon a slow custom action while its promise
+keeps running (concurrent retries once created duplicate addresses), so the setup
+runs once in the page under a sessionStorage lock; a failed setup is retried up to
+three times with the same account and address count. The product is added only
+once the customer cart id is known (an earlier add-to-cart tried to create a guest
+cart and was rejected with "Use `Query.customerCart` for logged in customer").
+Accounts accumulate on the sandbox.
+`--sku` (default `ADB150`) chooses the seeded product. Both options require
+`--scope checkout` and reject `--allow-order`.
+
+Saved-address radios (`selectedShippingAddress`, `selectedBillingAddress`, value
+`0` = new address) are clicked like methods, and the forms' "save in address book"
+checkboxes are toggled. Additional properties:
+
+- `signedInCheckoutHasNoEmail`: a signed-in checkout shows no guest email field.
+- `shippingStepMatchesCart`: the shipping step is shown exactly when the server
+  cart's `is_virtual` is false, within five seconds.
+- `savedAddressesAreOffered`: the saved-address radios offer exactly the
+  customer's address book ids (shipping skipped for virtual carts).
+- `selectedSavedAddressIsUsed`: the selected saved shipping address (and billing,
+  when not billed to shipping) equals the server cart address within five seconds.
+  Inconclusive without addresses or book, or after a rejected address save.
+- `addressBookIsUnchanged`: Commerce writes the address book only when an order is
+  placed, so the book seen on the page must equal the seed baseline.
+- `saveInAddressBookIsSent`: each address mutation's `save_in_address_book` equals
+  the form's checkbox. Toggles in the last 1.5 s are ignored: the drop-in debounces
+  saves by about a second and sends a snapshot of the last *valid* form, so a toggle
+  made while the form is invalid can follow a save that still carries the old value.
+
+`selectedMethodsMatchServer` allows ten seconds because a registered checkout
+chains address, billing, shipping and payment saves; the server confirmed a
+pre-selected payment 5.6 s after the address in one live run.
+
+A five-minute live `--customer new` campaign ran 7 runs (0, 1 and 2 addresses
+seeded); all 7 reached checkout, with 166 mutations (including "new address" and
+save-in-address-book toggles), and found no violations. Earlier campaigns also
+switched between saved addresses without violations. The
+virtual-cart half is unverified: SKU `virtual` on the sandbox is a simple product
+(`is_virtual: false`). Create a real virtual product and run with its `--sku`.
+
 Each first violation in `summary.json` includes the last five field edits
 (`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
 start, header/cart/checkout block status, checkout element count, completed and
@@ -227,7 +279,9 @@ error and check that silence, or only pre-existing error UI, fails only
 `backendErrorsAreShown`, while newly shown feedback, or a later accepted save of the
 same operation, passes. Billing fixtures check that a checked box with a different
 billing address fails only `billingFollowsShipping`, while matching addresses or
-an unchecked box pass. These fixtures do not
+an unchecked box pass. Registered fixtures check that a different cart address, a
+changed address book, a dropped save flag, or a shipping form on a virtual cart
+each fail only their property. These fixtures do not
 contact Commerce.
 
 ## Known console errors

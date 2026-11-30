@@ -58,6 +58,8 @@ export function parseOptions(args) {
     verifyOrderData: false,
     fuzz: false,
     runTimeLimit: '45s',
+    customer: 'guest',
+    sku: 'ADB150',
   };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -77,6 +79,8 @@ export function parseOptions(args) {
         '--height': 'height',
         '--scope': 'scope',
         '--run-time-limit': 'runTimeLimit',
+        '--customer': 'customer',
+        '--sku': 'sku',
       };
       const name = names[arg];
       if (!name || !args[index + 1] || args[index + 1].startsWith('--')) {
@@ -101,6 +105,14 @@ export function parseOptions(args) {
   if (options.fuzz && (options.scope !== 'checkout' || !options.allowCart
     || options.allowOrder || options.verifyOrderData)) {
     throw new Error('Fuzz campaigns require --scope checkout --allow-cart and forbid order placement.');
+  }
+  if (!['guest', 'new'].includes(options.customer)) {
+    throw new Error('--customer must be guest or new.');
+  }
+  if (!/^[\w-]{1,64}$/.test(options.sku)) throw new Error('--sku must be a plain product SKU.');
+  if ((options.customer !== 'guest' || args.includes('--sku'))
+    && (options.scope !== 'checkout' || options.allowOrder)) {
+    throw new Error('--customer and --sku require --scope checkout and forbid order placement.');
   }
   if (!options.fuzz && args.includes('--run-time-limit')) {
     throw new Error('--run-time-limit requires --fuzz.');

@@ -6,7 +6,7 @@ import { checkoutExploration } from './checkout-specification.mjs';
 import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
   cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, methodRadioNames,
-  toggleSelectors,
+  savedAddressRadioNames, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
@@ -29,6 +29,9 @@ const backend = extract(({ window }) => {
     lastAddressErrorAt: probe.lastAddressErrorAt,
     cart: probe.cart,
     lastMethodErrorAt: probe.lastMethodErrorAt,
+    addressBook: probe.addressBook,
+    addressBookBaseline: window.sessionStorage.getItem('bombadil-address-book'),
+    saveFlagMismatches: probe.saveFlagMismatches,
   };
 });
 
@@ -72,7 +75,7 @@ const campaignState = extract(({ document, window }) => {
     }),
     amountsValid: cartAmountsAreValid(cart),
     billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
-    methods: methodRadioNames.flatMap((name) => [...document.querySelectorAll(`input[name="${name}"]`)]
+    methods: [...methodRadioNames, ...savedAddressRadioNames].flatMap((name) => [...document.querySelectorAll(`input[name="${name}"]`)]
       .filter((input) => visible(input.closest('label') || input))
       .map((input) => ({ name, value: input.value }))),
     shippingMethod: document.querySelector('input[name="shipping-method"]:checked')?.value ?? null,
@@ -83,6 +86,19 @@ const campaignState = extract(({ document, window }) => {
       shipping: displayedAmount(document.querySelector('.checkout-estimate-shipping__price')?.textContent),
     } : null,
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
+    signedIn: document.cookie.includes('auth_dropin_user_token='),
+    ready: Boolean(document.querySelector('#customer-email, .checkout__shipping-form input, '
+      + '.checkout__billing-form input')),
+    emailVisible: Boolean(visible(document.getElementById('customer-email'))),
+    shippingUi: [...document.querySelectorAll('.checkout__shipping-form input, '
+      + 'input[name="shipping-method"]')].some((element) => visible(element.closest('label') || element)),
+    savedAddresses: Object.fromEntries(['shipping', 'billing'].map((kind, index) => {
+      const radios = [...document.querySelectorAll(`.checkout__${kind}-form input[name="${savedAddressRadioNames[index]}"]`)];
+      return [kind, {
+        offered: radios.map((radio) => radio.value).filter((value) => value !== '0'),
+        selected: radios.find((radio) => radio.checked)?.value ?? null,
+      }];
+    })),
   };
 });
 
@@ -116,7 +132,8 @@ const toggle = registerCustomAction('fuzzCheckoutToggle', async (document, windo
 });
 
 const method = registerCustomAction('fuzzCheckoutMethod', async (document, window, name, value) => {
-  if (window.location.pathname !== '/checkout' || !methodRadioNames.includes(name)) return;
+  if (window.location.pathname !== '/checkout'
+    || ![...methodRadioNames, ...savedAddressRadioNames].includes(name)) return;
   const input = [...document.querySelectorAll(`input[name="${name}"]`)]
     .find((candidate) => candidate.value === value);
   if (input && !input.disabled && !input.checked) input.click();
@@ -230,7 +247,8 @@ export const billingFollowsShipping = always(() => {
 // reported by the latest cart response. Inconclusive until the server has reported the
 // selection, while the latest method save is rejected, while the server has no selection
 // because no full address has been saved yet, and for purchase order without a reference
-// number (the drop-in saves it only once one is entered).
+// number (the drop-in saves it only once one is entered). Registered checkouts chain address,
+// billing, shipping and payment saves, so the window is 10 seconds.
 export const selectedMethodsMatchServer = always(() => {
   const { page } = backend.current;
   return eventually(() => {
@@ -242,7 +260,7 @@ export const selectedMethodsMatchServer = always(() => {
       || (agrees(shippingMethod, cart.shipping, cart.shipping?.value?.code ?? null)
         && ((paymentMethod === 'purchaseorder' && !poReference)
           || agrees(paymentMethod, cart.payment, cart.payment?.value ?? null)));
-  }).within(5, 'seconds');
+  }).within(10, 'seconds');
 });
 
 // The order summary's Total and Shipping must converge on the cart's grand total and selected
@@ -259,3 +277,66 @@ export const summaryMatchesServer = always(() => {
         && sameAmount(summary.shipping, cart.shipping?.value?.amount));
   }).within(5, 'seconds');
 });
+
+// Signed-in customers check out without the guest email field.
+export const signedInCheckoutHasNoEmail = always(() => campaignState.current.path !== '/checkout'
+  || !campaignState.current.signedIn || !campaignState.current.emailVisible);
+
+// The shipping step is shown exactly when the server cart needs shipping. Inconclusive until a
+// cart response reports `is_virtual` and the checkout has rendered.
+export const shippingStepMatchesCart = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const isVirtual = backend.current.cart.isVirtual?.value;
+    const { path, ready, shippingUi } = campaignState.current;
+    return backend.current.page !== page || path !== '/checkout' || !ready
+      || typeof isVirtual !== 'boolean' || isVirtual === !shippingUi;
+  }).within(5, 'seconds');
+});
+
+const sameIds = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+
+// Each address selector offers exactly the customer's saved addresses (plus "new address").
+// Inconclusive until the address book is reported; the shipping selector is not judged for
+// virtual carts.
+export const savedAddressesAreOffered = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const { addressBook, cart } = backend.current;
+    const { path, signedIn, savedAddresses } = campaignState.current;
+    if (backend.current.page !== page || path !== '/checkout' || !signedIn || !addressBook) return true;
+    const ids = addressBook.entries.map((entry) => entry.id);
+    return (cart.isVirtual?.value === true || sameIds(savedAddresses.shipping.offered, ids))
+      && sameIds(savedAddresses.billing.offered, ids);
+  }).within(5, 'seconds');
+});
+
+// A selected saved address must become the cart's address, as reported by the latest address
+// mutation. Billing is judged only while "bill to shipping" is unchecked. Inconclusive
+// without a full cart address or address book on this page, or after a rejected save.
+export const selectedSavedAddressIsUsed = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const { addresses, addressBook, lastAddressErrorAt } = backend.current;
+    const { savedAddresses, billToShipping } = campaignState.current;
+    if (backend.current.page !== page || !addresses || !addressBook
+      || lastAddressErrorAt >= addresses.at) return true;
+    const expected = (kind) => addressBook.entries
+      .find((entry) => entry.id === savedAddresses[kind].selected)?.key;
+    return ['shipping', 'billing'].every((kind) => {
+      const key = expected(kind);
+      return !key || (kind === 'billing' && billToShipping !== false) || addresses[kind] === key;
+    });
+  }).within(5, 'seconds');
+});
+
+// Campaigns never place orders, so the customer's address book must stay as seeded.
+export const addressBookIsUnchanged = always(() => {
+  const { addressBook, addressBookBaseline } = backend.current;
+  return !addressBook || !addressBookBaseline
+    || JSON.stringify(addressBook.entries) === addressBookBaseline;
+});
+
+// Address saves must send the "save in address book" checkbox state.
+export const saveInAddressBookIsSent = always(() => (
+  backend.current.saveFlagMismatches.length === 0));

@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, serverAddresses,
-  serverCart, toggleSelectors,
+  addressKey, addressSaveFlag, cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues,
+  savedAddressKey, serverAddressBook, serverAddresses, serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -108,6 +108,66 @@ test('server cart reports only the selections and total present in the response'
       },
     },
   }), { grandTotal: 45, shipping: null, payment: null });
+});
+
+test('customer and SKU modes are explicit, checkout-only and passed through the start URL', () => {
+  const start = (args) => {
+    const options = parseOptions(args);
+    const values = buildArguments(options, '/tmp/trace.bin', selectSpecification(options));
+    return new URL(values.at(-2));
+  };
+  assert.equal(start(campaignArgs).href, 'http://localhost:3000/cart');
+  const url = start([...campaignArgs, '--customer', 'new', '--sku', 'virtual-1']);
+  assert.equal(url.pathname, '/cart');
+  assert.equal(url.searchParams.get('bombadil-customer'), 'new');
+  assert.equal(url.searchParams.get('bombadil-sku'), 'virtual-1');
+  [
+    [...campaignArgs, '--customer', 'admin'],
+    [...campaignArgs, '--sku', 'a b'],
+    [...campaignArgs, '--sku', '../x'],
+    ['--allow-cart', '--customer', 'new'],
+    ['--scope', 'checkout', '--allow-cart', '--allow-order', '--customer', 'new'],
+  ].forEach((args) => assert.throws(() => parseOptions(args), args.join(' ')));
+});
+
+test('saved, address book and cart addresses compare on the same fields', () => {
+  const saved = {
+    id: 5,
+    firstname: 'Saved',
+    lastname: 'Dallas',
+    street: ['2 Saved Street'],
+    city: 'Dallas',
+    postcode: '78758',
+    country_code: 'US',
+    telephone: '2025550100',
+    region: { region: 'Texas', region_code: 'TX', region_id: 57 },
+  };
+  const onCart = {
+    ...saved, id: 1, region: { code: 'TX', label: 'Texas' }, country: { code: 'US' }, company: null,
+  };
+  assert.equal(savedAddressKey(saved), addressKey(onCart));
+  assert.notEqual(savedAddressKey({ ...saved, city: 'Austin' }), addressKey(onCart));
+  assert.deepEqual(serverAddressBook({
+    data: { customer: { addresses: [{ ...saved, id: 7 }, saved] } },
+  }).map((entry) => entry.id), ['5', '7']);
+  assert.deepEqual(serverAddressBook({ data: { customer: { addresses: [] } } }), []);
+  assert.equal(serverAddressBook({
+    data: { customer: { addresses: [{ country_code: 'US', postcode: '78758' }] } },
+  }), null);
+  assert.equal(serverAddressBook({ data: { cart: {} } }), null);
+});
+
+test('address requests report the save-in-address-book flag only for new addresses', () => {
+  const body = (variables) => JSON.stringify({ query: 'mutation x', variables });
+  assert.deepEqual(addressSaveFlag(body({
+    shippingAddress: { address: { city: 'Austin', save_in_address_book: true } },
+  })), { kind: 'shipping', save: true });
+  assert.deepEqual(addressSaveFlag(body({
+    billingAddress: { address: { save_in_address_book: false } },
+  })), { kind: 'billing', save: false });
+  assert.equal(addressSaveFlag(body({ shippingAddress: { customer_address_id: 2 } })), null);
+  assert.equal(addressSaveFlag('mutation setShippingAddressOnCart { x }'), null);
+  assert.deepEqual(serverCart({ data: { cart: { is_virtual: true } } }), { isVirtual: true });
 });
 
 test('displayed amounts parse currency, thousands separators and free shipping', () => {
