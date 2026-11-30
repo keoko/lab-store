@@ -1,0 +1,225 @@
+# Bombadil storefront pilot
+
+Start the local EDS server with `npm start`, then run:
+
+```sh
+npm run test:bombadil
+npm run test:bombadil -- --allow-cart
+```
+
+The default is read-only UI exploration. `--allow-cart` explicitly permits guest
+cart add/remove and quantity changes on the sandbox configured in this repo.
+The runner checks the local `/config.json` endpoint matches that sandbox before
+allowing mutations. Use only test data; guest carts may remain on the backend
+after the browser closes. Read-only runs start on search; cart-enabled runs start
+on the Youth tee PDP and can navigate to the cart after an item is added.
+
+Runs are headless and limited to one minute by default, with a five-minute cap:
+
+```sh
+npm run test:bombadil -- --allow-cart --time-limit 3m
+npm run test:bombadil -- --width 390 --height 844
+npm run test:bombadil -- --url 'http://localhost:3000/search?filter=color%3A100%25'
+npm run test:bombadil:checks
+```
+
+## Cart-only exploration
+
+```sh
+npm run test:bombadil -- --scope cart --allow-cart
+```
+
+This starts and stays on `/cart`, with no PDP/search navigation or back/forward
+actions. An empty guest cart is seeded once with one Youth tee and one Recycled
+performance hat through the cart API, without visiting a product page. Subsequent
+quantity changes and removals use UI controls. Removing every item leaves the
+cart empty; setup does not repeatedly refill it.
+
+Omit `--allow-cart` for a read-only cart run without seeding or mutation.
+Console-error filtering, readiness, cart-cache and badge properties still apply.
+The original multi-page pilot remains available with the default
+`--scope storefront`.
+
+## Checkout-only exploration
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart
+npm run test:bombadil -- --scope checkout --allow-cart --allow-order
+```
+
+Checkout runs seed one guest item on `/cart`, then explore `/checkout` with
+synthetic address data and an undeliverable `example.invalid` email. Only offline
+check/money-order payment and flat-rate shipping are selected; hosted payment,
+authentication and account-creation controls are never used.
+
+Order placement is disabled unless `--allow-order` is supplied. With that opt-in,
+the runner permits at most one submission attempt per run, after verifying the
+fresh backend cart contains the synthetic guest data and offline payment.
+Failed submissions are not automatically retried. Order confirmation may render
+at `/order-details` without leaving the checkout block. Test orders remain on
+the sandbox; no cancellation or deletion is performed.
+
+Checkout readiness must complete within 20 seconds, and an order attempt must
+reach confirmation or display a server error within 30 seconds. Duplicate order
+events are reported by `atMostOneTestOrder`.
+
+### Persisted-order integrity
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --allow-order --verify-order-data --time-limit 90s
+```
+
+This mode uses the real checkout UI and creates at most one synthetic sandbox
+order with offline `checkmo` payment and flat-rate shipping. It edits shipping
+from `100 Test Street` to `101 Test Street`, keeps a separate billing address,
+and freezes the final frontend inputs before clicking Place order. A fresh cart
+read must agree with those inputs before submission is permitted.
+
+After placement, a separate, uncached `guestOrderByToken` GraphQL query reads
+the saved order. The test compares email, both addresses (including country,
+region and telephone), shipping method, payment method code, and order number.
+It does not use confirmation-screen text or the placement response as the data
+oracle. The guest token is used only to identify the order for readback.
+
+`integrity.json` records the captured intent, fresh order and differing field
+paths beside the trace. An incomplete scenario or missing readback fails the
+runner even if the bounded Bombadil run otherwise exits successfully. No order
+retry, real payment, cancellation or deletion is performed. This initial case
+does not cover other shipping/payment methods, totals or fault injection.
+
+## Multi-run checkout fuzzing
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --time-limit 30m --run-time-limit 45s
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --width 390 --height 844
+```
+
+This uses Bombadil's experimental native `browser fuzz` campaign, not one long
+smoke test. Each run launches a fresh browser profile, seeds a new guest cart,
+and fills a valid starting checkout. Exploration then varies email and shipping/
+billing fields (empty, malformed, whitespace, punctuation, combining Unicode and
+long inputs), region choices, terms and same-as-shipping toggles, repair actions,
+and cart/checkout navigation. Action order is selected by Bombadil, so the input
+corpus is finite but sequences are not a fixed script.
+
+Campaigns run serially against the configured sandbox, for five minutes by
+default, with 45-second individual runs. `--time-limit` caps the whole campaign
+(up to 60 minutes); `--run-time-limit` caps each run (15 seconds to five minutes).
+Longer individual runs give debounced updates time to settle; more short runs
+exercise fresh starting states. No fixed number of tests or coverage is promised.
+
+**Campaigns never place orders.** `--allow-order` and `--verify-order-data` are
+rejected with `--fuzz`. No generic clicks, keyboard submits, hosted payments,
+authentication or account creation are generated. Only `/cart` and `/checkout`
+navigation is permitted. The separate opt-in smoke modes still support one order.
+Guest carts and synthetic address changes remain on the sandbox.
+
+Shared console, exception, readiness and cart-consistency checks run throughout;
+additional properties reject negative/nonfinite cart amounts, order attempts,
+order events and leaving the two allowed pages. These are robustness checks,
+not proof that every valid address persisted correctly or that invalid forms
+could not be submitted. Persisted-order integrity is tested separately above.
+
+Each campaign writes `trace-0.bin`, `trace-1.bin`, etc., plus `run.json`, `run.log`
+and `summary.json` in its `.bombadil/` directory. The summary distinguishes runs,
+captured states, generated mutation actions, unique field/value pairs and violation
+reports. It also reports runs that reached/mutated checkout, fresh starting
+states, and order attempts, so idle time is not presented as useful coverage.
+Mutation actions count attempts, not confirmed changes or successful persistence.
+Failure to reach any mutations, an unreadable trace, a nonfresh starting state,
+or an observed order attempt fails the runner.
+A final run may be cut short by the campaign deadline.
+Inspect an individual trace with the printed command; reproduce it with
+`browser test` and the same specification, viewport and `--allow-url` boundaries,
+not `browser fuzz`.
+
+Malformed values can produce expected server validation errors in the browser
+console. In campaigns, only these exact messages (in `checkout-fuzz-policy.mjs`)
+are moved from `noConsoleErrors` to `serverRejectionsAreShown`: invalid email,
+invalid shipping phone, and `"lastname" is required` (whitespace-only last name).
+That property requires the rejected field, while it still holds a value breaking
+the stated rule, to show a visible error hint within three seconds, unless the
+value or page changes first. Stale rejections for repaired fields are ignored.
+Any other console error, including unobserved billing-address messages, still
+fails `noConsoleErrors`.
+
+Each first violation in `summary.json` includes the last five field edits
+(`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
+start, header/cart/checkout block status, checkout element count, completed and
+failed GraphQL calls, slowest GraphQL duration, and in-flight/failed `fetch`
+calls. The `fetch` probe is installed after the first snapshot of each page, so
+it can miss requests issued earlier.
+
+## Scope and properties
+
+In the default storefront scope, navigation is restricted to local search, cart and two known simple-product
+pages. Action generators explicitly select gallery, facet, pagination and
+mini-cart controls; the opt-in specification adds PDP add-to-cart and cart
+remove/quantity controls. No generic clicks, text input, form submission,
+wishlist, authentication, checkout, order or payment actions are exported.
+This is an action allowlist, not a network firewall: the site still makes its
+normal backend requests.
+
+The pilot checks uncaught exceptions, unhandled rejections, console errors,
+page readiness within 15 seconds, cached cart item/quantity consistency within
+three seconds, and header badge agreement within five seconds. The badge is only
+compared while visible (the header hides it on `/checkout`). Measured locally,
+the badge appears 1.4–2.0 s after load, once the cart GraphQL refetch completes;
+under Bombadil instrumentation mismatches of 2.7–3.3 s were observed and then
+settled. Malformed cache
+JSON still fails immediately; optimistic item/quantity updates may settle within
+the three-second window. Search navigation includes percent
+encoding, empty results, filters, sorting and malformed pagination. Cart
+quantities are kept small; totals/tax arithmetic and checkout are not covered.
+HTTP-error defaults are deliberately omitted because optional third-party
+resources can fail independently of storefront correctness.
+
+`npm run test:bombadil:checks` also runs isolated browser fixtures to verify that
+temporary cache mismatches pass while persistent mismatches and malformed JSON
+fail. A multi-run checkout fixture also checks real trace input diversity and
+guards against form submissions. Rejection fixtures check that a server rejection
+without a visible hint fails only `serverRejectionsAreShown`, while a shown hint or
+a stale rejection passes. These fixtures do not contact Commerce.
+
+## Known console errors
+
+`console-policy.mjs` contains an exact-message allowlist for known console errors.
+Currently it ignores only:
+
+```text
+SyntaxError: Unexpected token 'b', "below-product" is not valid JSON
+Configuration could not be loaded.
+```
+
+The configuration message is expected when reCAPTCHA is not set up.
+
+Messages use the same formatting as Bombadil's default console property: the
+first line of each string argument (without its stack trace), with arguments
+joined by spaces. All other console errors still fail `noConsoleErrors`.
+Uncaught-exception and unhandled-rejection checks remain unchanged. Remove the
+relevant allowlist entry when the underlying issue is fixed or configured.
+
+## Findings and traces
+
+Violations do not stop exploration early. Exit code `2` means properties failed;
+`1` means a runner/tool error. A clean bounded run is not proof of correctness.
+
+Every run writes `run.json`, `run.log` and `trace.bin` into a unique, gitignored
+`.bombadil/` directory. Traces can contain cart identifiers and screenshots:
+keep them local and do not commit them. Test code is excluded from EDS delivery.
+The runner prints the inspect command.
+
+For reproduction, use the arguments recorded in `run.json`, replacing
+`--time-limit` with `--reproduce /absolute/path/to/trace.bin` and choosing a new
+`--output-path`. Preserve the specification, viewport and `--allow-url` options.
+Reproduction against a live backend is best-effort, not deterministic.
+
+### Observed findings (sandbox, not yet fixed)
+
+- Shipping phone `abc` is rejected by the server, but the field shows no error.
+- An email with a 65-character local part is rejected by the server; the field
+  shows the generic "We were unable to save your changes. Please try again later."
+- Once in a 30-minute campaign, the checkout form did not render for about
+  36 seconds (HTTP 200, no console errors). Not reproduced on replay; the new
+  `diagnostics` fields are intended to classify the next occurrence.

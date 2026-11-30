@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildArguments, selectSpecification } from './invocation.mjs';
+import { parseOptions } from './policy.mjs';
+import {
+  breaksServerRule, cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
+} from './checkout-fuzz-policy.mjs';
+import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
+
+const campaignArgs = ['--scope', 'checkout', '--allow-cart', '--fuzz'];
+
+test('campaign invokes serial native fuzz with a non-ordering specification and exact routes', () => {
+  const options = parseOptions(campaignArgs);
+  const specification = selectSpecification(options);
+  assert.equal(specification, 'checkout-fuzz-specification.mjs');
+  const args = buildArguments(options, '/tmp/trace.bin', specification);
+  assert.deepEqual(args.slice(0, 3), ['browser', 'fuzz', '--headless']);
+  assert.equal(args[args.indexOf('--parallelism') + 1], '1');
+  assert.equal(args[args.indexOf('--time-limit-fuzz') + 1], '5m');
+  assert.equal(args[args.indexOf('--time-limit-run') + 1], '45s');
+  assert.deepEqual(args.filter((_value, index) => args[index - 1] === '--allow-url'), [
+    'http://localhost:3000/cart', 'http://localhost:3000/cart?*',
+    'http://localhost:3000/checkout', 'http://localhost:3000/checkout?*',
+  ]);
+  assert.equal(args.includes('--exit-on-violation'), false);
+});
+
+test('campaign rejects order modes and unbounded durations without changing smoke limits', () => {
+  [
+    [...campaignArgs, '--allow-order'],
+    [...campaignArgs, '--verify-order-data', '--allow-order'],
+    ['--fuzz', '--allow-cart'],
+    ['--scope', 'checkout', '--fuzz'],
+    [...campaignArgs, '--time-limit', '61m'],
+    [...campaignArgs, '--run-time-limit', '0s'],
+    [...campaignArgs, '--run-time-limit', '14s'],
+    [...campaignArgs, '--run-time-limit', '6m'],
+    [...campaignArgs, '--time-limit', '20s'],
+    ['--run-time-limit', '30s'],
+    ['--time-limit', '6m'],
+  ].forEach((args) => assert.throws(() => parseOptions(args), args.join(' ')));
+  assert.equal(parseOptions([...campaignArgs, '--time-limit', '60m']).timeLimit, '60m');
+  assert.equal(parseOptions([...campaignArgs, '--time-limit', '30s', '--run-time-limit', '15s']).runTimeLimit, '15s');
+  assert.equal(selectSpecification(parseOptions([
+    '--scope', 'checkout', '--allow-cart', '--allow-order', '--verify-order-data',
+  ])), 'checkout-integrity-specification.mjs');
+});
+
+test('checkout input corpus contains bounded valid and invalid cases but no submission controls', () => {
+  assert.ok(fieldValues('customer-email').includes(''));
+  assert.ok(fieldValues('customer-email').includes('not-an-email'));
+  assert.ok(fieldValues('customer-email').includes('bombadil@example.invalid'));
+  assert.ok(fieldValues('shipping_street').some((value) => value.length === 256));
+  assert.ok(fieldValues('billing_postcode').includes('ABCDE'));
+  assert.deepEqual(fieldValues('password'), []);
+  assert.deepEqual(fieldValues('credit-card-number'), []);
+  assert.ok(checkoutFieldIds.every((id) => !/password|card|submit|order/.test(id)));
+  assert.ok(toggleSelectors.every((selector) => selector.includes('checkbox')));
+  assert.ok(checkoutFieldIds.flatMap(fieldValues).every((value) => value.length <= 256));
+});
+
+test('server-rule classifier attributes rejections only to values breaking the stated rule', () => {
+  assert.equal(breaksServerRule('customer-email', `${'a'.repeat(65)}@example.invalid`), true);
+  assert.equal(breaksServerRule('customer-email', 'test@'), true);
+  assert.equal(breaksServerRule('customer-email', `${'a'.repeat(64)}@example.invalid`), false);
+  assert.equal(breaksServerRule('customer-email', 'bombadil@example.invalid'), false);
+  assert.equal(breaksServerRule('shipping_telephone', 'abc'), true);
+  ['0', '2025550100', '+1 (202) 555-0100', ''].forEach((value) => {
+    assert.equal(breaksServerRule('shipping_telephone', value), false, value);
+  });
+  assert.equal(breaksServerRule('shipping_city', 'abc'), false);
+  assert.equal(breaksServerRule('shipping_lastname', ' '), true);
+  assert.equal(breaksServerRule('billing_lastname', 'Austin'), false);
+  assert.equal(breaksServerRule('customer-email', null), false);
+});
+
+test('amount property rejects nonfinite, negative and nonnumeric totals', () => {
+  const cart = (value) => ({ total: { includingTax: { value, currency: 'USD' } } });
+  assert.equal(cartAmountsAreValid(null), true);
+  assert.equal(cartAmountsAreValid(cart(0)), true);
+  assert.equal(cartAmountsAreValid(cart(15)), true);
+  [-1, NaN, Infinity, '15'].forEach((value) => assert.equal(cartAmountsAreValid(cart(value)), false));
+});
+
+test('campaign reporting counts distinct inputs, repeated violations, resets and order attempts', () => {
+  const first = createRunReport('trace-0.bin');
+  const row = (index, action, changes = {}) => ({
+    index,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action,
+      snapshots: [{ name: 'checkoutState', value: { seeded: false, quantity: 0, ...changes } }],
+      violations: [{ name: 'noConsoleErrors', violation: { message: 'Unexpected error' } }],
+    },
+  });
+  const edit = { Custom: { name: 'fuzzCheckoutField', arguments: ['customer-email', 'not-an-email'] } };
+  const anotherEdit = {
+    Custom: { name: 'fuzzCheckoutField', arguments: ['shipping_postcode', 'ABCDE'] },
+  };
+  recordTraceState(first, row(0, null));
+  recordTraceState(first, row(1, edit));
+  recordTraceState(first, row(2, edit));
+  recordTraceState(first, row(3, anotherEdit));
+  const second = createRunReport('trace-1.bin');
+  recordTraceState(second, row(0, null));
+  recordTraceState(second, row(1, { Custom: { name: 'placeOneOfflineTestOrder' } }, {
+    attempted: true, orderCount: 1,
+  }));
+  const result = combineRunReports([first, second]);
+  assert.equal(result.runs, 2);
+  assert.equal(result.states, 6);
+  assert.equal(result.mutations, 3);
+  assert.equal(result.uniqueInputs, 2);
+  assert.equal(result.freshBrowserRuns, 2);
+  assert.equal(result.orderAttempts, 1);
+  assert.equal(result.ordersObserved, 1);
+  assert.equal(result.violations[0].reports, 4);
+  assert.deepEqual(result.violations[0].recentInputs, []);
+  const late = createRunReport('trace-2.bin');
+  recordTraceState(late, {
+    index: 0,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action: anotherEdit,
+      snapshots: [{ name: 'loadDiagnostics', value: { checkoutElements: 0 } }],
+      violations: [{ name: 'checkoutBecomesUsable', violation: {} }],
+    },
+  });
+  const [stall] = late.violations.values();
+  assert.deepEqual(stall.recentInputs, [['shipping_postcode', 'ABCDE']]);
+  assert.deepEqual(stall.diagnostics, { checkoutElements: 0 });
+  assert.equal(result.exploredRuns, 1);
+});

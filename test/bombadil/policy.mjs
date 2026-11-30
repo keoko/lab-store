@@ -1,0 +1,143 @@
+export const productPaths = [
+  '/products/youth-tee/ADB150',
+  '/products/recycled-performance-hat/adb174',
+];
+
+export const searchCases = [
+  '?q=tee',
+  '?q=hat',
+  '?q=does-not-exist-bombadil',
+  '?q=100%25',
+  '?q=tee&sort=price_ASC',
+  '?q=tee&filter=price%3A0-100',
+  '?q=tee&filter=color%3A100%25',
+  '?q=tee&page=banana',
+  '?q=tee&page=-1',
+];
+
+export function isAllowedUrl(url, scope = 'storefront') {
+  let paths = ['/search', '/cart', ...productPaths];
+  if (scope === 'cart') paths = ['/cart'];
+  if (scope === 'checkout') paths = ['/cart', '/checkout', '/order-details'];
+  return ['http:', 'https:'].includes(url.protocol)
+    && ['localhost', '127.0.0.1'].includes(url.hostname)
+    && !url.username && !url.password
+    && paths.includes(url.pathname);
+}
+
+export function assertSandboxConfig(actual, expected) {
+  const endpoint = actual?.public?.default?.['commerce-endpoint'];
+  if (endpoint !== expected?.public?.default?.['commerce-endpoint']
+    || new URL(endpoint).hostname !== 'na1-sandbox.api.commerce.adobe.com') {
+    throw new Error('Cart mutations require the configured Commerce sandbox endpoint.');
+  }
+}
+
+export function cartIsConsistent(cart) {
+  if (cart === null) return true;
+  if (!Array.isArray(cart.items) || !Number.isInteger(cart.totalQuantity)
+    || cart.totalQuantity < 0) return false;
+  const quantitiesValid = cart.items.every((item) => Number.isInteger(item?.quantity)
+    && item.quantity > 0 && typeof item.uid === 'string' && item.uid.length > 0);
+  if (!quantitiesValid) return false;
+  const quantity = cart.items.reduce((sum, item) => sum + item.quantity, 0);
+  const uniqueItems = new Set(cart.items.map((item) => item.uid));
+  return quantitiesValid && quantity === cart.totalQuantity
+    && uniqueItems.size === cart.items.length;
+}
+
+export function parseOptions(args) {
+  const options = {
+    url: 'http://localhost:3000/search?q=tee',
+    timeLimit: '1m',
+    width: '1280',
+    height: '900',
+    allowCart: false,
+    scope: 'storefront',
+    allowOrder: false,
+    verifyOrderData: false,
+    fuzz: false,
+    runTimeLimit: '45s',
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--allow-cart') {
+      options.allowCart = true;
+    } else if (arg === '--allow-order') {
+      options.allowOrder = true;
+    } else if (arg === '--verify-order-data') {
+      options.verifyOrderData = true;
+    } else if (arg === '--fuzz') {
+      options.fuzz = true;
+    } else {
+      const names = {
+        '--url': 'url',
+        '--time-limit': 'timeLimit',
+        '--width': 'width',
+        '--height': 'height',
+        '--scope': 'scope',
+        '--run-time-limit': 'runTimeLimit',
+      };
+      const name = names[arg];
+      if (!name || !args[index + 1] || args[index + 1].startsWith('--')) {
+        throw new Error(`Invalid option: ${arg}`);
+      }
+      index += 1;
+      options[name] = args[index];
+    }
+  }
+  if (!['storefront', 'cart', 'checkout'].includes(options.scope)) {
+    throw new Error('--scope must be storefront, cart or checkout.');
+  }
+  if (options.scope === 'checkout' && !options.allowCart) {
+    throw new Error('Checkout exploration requires --allow-cart for guest setup.');
+  }
+  if (options.allowOrder && (options.scope !== 'checkout' || !options.allowCart)) {
+    throw new Error('--allow-order requires --scope checkout --allow-cart.');
+  }
+  if (options.verifyOrderData && !options.allowOrder) {
+    throw new Error('--verify-order-data requires --scope checkout --allow-cart --allow-order.');
+  }
+  if (options.fuzz && (options.scope !== 'checkout' || !options.allowCart
+    || options.allowOrder || options.verifyOrderData)) {
+    throw new Error('Fuzz campaigns require --scope checkout --allow-cart and forbid order placement.');
+  }
+  if (!options.fuzz && args.includes('--run-time-limit')) {
+    throw new Error('--run-time-limit requires --fuzz.');
+  }
+  if (options.fuzz && !args.includes('--time-limit')) options.timeLimit = '5m';
+  if (!args.includes('--url')) {
+    if (options.scope === 'cart' || options.scope === 'checkout') {
+      options.url = 'http://localhost:3000/cart';
+    } else if (options.allowCart) {
+      options.url = `http://localhost:3000${productPaths[0]}`;
+    }
+  }
+  if (!isAllowedUrl(new URL(options.url), options.scope)) {
+    throw new Error('Use a local URL allowed by the selected scope.');
+  }
+  if (options.scope === 'checkout' && new URL(options.url).pathname !== '/cart') {
+    throw new Error('Checkout runs must start on /cart for guest setup.');
+  }
+  const duration = (value) => {
+    if (!/^[1-9]\d*(s|m)$/.test(value)) {
+      throw new Error('Time limits must be positive durations in seconds or minutes.');
+    }
+    return parseInt(value, 10) * (value.endsWith('m') ? 60 : 1);
+  };
+  const seconds = duration(options.timeLimit);
+  const maxSeconds = options.fuzz ? 3600 : 300;
+  if (seconds > maxSeconds) {
+    throw new Error(options.fuzz ? 'Campaigns are capped at 60 minutes.' : 'The pilot is capped at five minutes.');
+  }
+  if (options.fuzz) {
+    const runSeconds = duration(options.runTimeLimit);
+    if (runSeconds < 15 || runSeconds > 300 || runSeconds > seconds) {
+      throw new Error('Individual fuzz runs must be 15s to 5m and no longer than the campaign.');
+    }
+  }
+  if (![options.width, options.height].every((value) => /^[1-9]\d{2,3}$/.test(value))) {
+    throw new Error('Viewport dimensions must be between 100 and 9999 pixels.');
+  }
+  return options;
+}
