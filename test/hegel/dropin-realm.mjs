@@ -62,7 +62,7 @@ function element() {
 }
 
 // A BroadcastChannel shared only by one realm, so drop-in events never cross test cases.
-// Like browsers, delivery is an asynchronous task, other open channels with the same name
+// Like browsers, delivery is a separate task (setImmediate), other open channels with the same name
 // receive the message, and the sender does not.
 function channelHub() {
   const open = new Set();
@@ -81,7 +81,7 @@ function channelHub() {
       const receivers = [...open]
         .filter((channel) => channel !== this && channel.name === this.name);
       const message = structuredClone(data);
-      setTimeout(() => receivers.forEach((channel) => {
+      setImmediate(() => receivers.forEach((channel) => {
         if (open.has(channel)) channel.listeners.forEach((listener) => listener({ data: message }));
       }));
     }
@@ -93,7 +93,7 @@ function channelHub() {
 }
 
 // Lets queued drop-in events reach their listeners.
-export const deliverEvents = () => new Promise((done) => { setTimeout(done); });
+export const deliverEvents = () => new Promise((done) => { setImmediate(done); });
 
 function cookieJar() {
   const cookies = new Map();

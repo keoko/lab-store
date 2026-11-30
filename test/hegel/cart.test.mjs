@@ -116,7 +116,7 @@ test('the cart property detects an add that publishes the previous cart', async 
 // quantities. The drop-in publishes nothing after the first and the unsaved cart after the second.
 test('cart publishes the backend cart after rejected adds and updates', { todo: 'known drop-in gaps: partial add, unsaved update' }, async () => {
   await runCartProperty({
-    maxQuantity: 4, skus: [...SKUS, 'NOT-A-SKU'], quantities: [0, 1, 3], testCases: 1000,
+    maxQuantity: 3, skus: [...SKUS, 'NOT-A-SKU'], quantities: [0, 1, 3], testCases: 1000,
   });
 });
 

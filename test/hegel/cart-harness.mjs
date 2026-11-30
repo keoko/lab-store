@@ -7,13 +7,13 @@ export const SKUS = Object.keys(fixture.items);
 
 // Loads the cart drop-in into a fresh realm with its event listeners mounted, as on a page,
 // and publishes the backend's current cart like the initial page load does.
-export async function loadCart({ fetch, mutate }) {
+export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
   const { api, load } = loadDropin('storefront-cart/api.js', { fetch, mutate });
   const { events } = load('tools/event-bus.js');
   api.setEndpoint('https://commerce.test/graphql');
   api.config.setConfig({ disableGuestCart: false });
   api.initialize.listeners();
-  api.s.cartId = 'cart-1';
+  api.s.cartId = cartId;
   await api.refreshCart();
   await deliverEvents();
   return {
@@ -23,28 +23,53 @@ export async function loadCart({ fetch, mutate }) {
     publishedCart: () => events.lastPayload('cart/data') ?? null,
     // What the next updateProductsFromCart call builds its request from.
     persistedCart: () => api.getCartDataFromCache(),
+    // The storefront sets the customer token, then the auth drop-in announces the sign-in.
+    signIn: () => events.emit('authenticated', true),
+    state: api.s,
   };
 }
 
 const money = (value) => ({ currency: 'USD', value });
 const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 
-// An in-memory Commerce cart that follows sandbox behavior:
-// - addProductsToCart saves each valid item and reports the others in `user_errors`;
-// - updateCartItems saves nothing if any item fails, yet its response cart shows the
-//   requested quantities applied up to and including the item over the cart limit;
-// - the cart holds at most `maxQuantity` items in total.
-// Responses can be held and delivered in any order, as the network may reorder them.
-export function createCartBackend({ maxQuantity = 5, holdResponses = false } = {}) {
+// An in-memory Commerce that follows sandbox behavior:
+// - addProductsToCart saves each known SKU and reports unknown ones in `user_errors`, but
+//   fails as a whole, with a top-level error, if the cart's total before the request plus
+//   any SKU's requested quantity exceeds `maxQuantity`;
+// - updateCartItems saves nothing if any item fails or the new total exceeds `maxQuantity`,
+//   yet its response cart shows the requested quantities up to the failing item;
+// - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
+//   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
+//   the guest cart, as Commerce's GetCartForUser and mergeCarts do.
+// Responses to adds and updates can be held and delivered in any order.
+const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION']);
+
+export function createCartBackend({
+  maxQuantity = 3, holdResponses = false, customerLines = [],
+} = {}) {
   let nextUid = 1;
+  const newUid = () => `uid-${nextUid++}`; // eslint-disable-line no-plusplus
+  const carts = new Map([
+    ['cart-1', { lines: [], active: true, customer: false }],
+    ['customer-cart', {
+      lines: customerLines.map(({ sku, quantity }) => ({ uid: newUid(), sku, quantity })),
+      active: true,
+      customer: true,
+    }],
+  ]);
   const backend = {
-    lines: [],
+    carts,
+    signedIn: false,
     faults: [],
     requests: [],
+    merges: [],
     held: [],
+    // The cart the shopper is using: the customer cart once signed in.
+    guestCartId: 'cart-1',
+    get lines() { return carts.get(this.signedIn ? 'customer-cart' : this.guestCartId).lines; },
   };
 
-  const cartJson = (lines) => {
+  const cartJson = (cartId, lines) => {
     const items = lines.map(({ uid, sku, quantity }) => {
       const template = structuredClone(fixture.items[sku]);
       const price = template.prices.price.value;
@@ -56,42 +81,99 @@ export function createCartBackend({ maxQuantity = 5, holdResponses = false } = {
     });
     const subtotal = items.reduce((sum, item) => sum + item.prices.row_total.value, 0);
     const cart = structuredClone(fixture.cart);
+    cart.id = cartId;
     cart.itemsV2.items = items;
     cart.itemsV2.total_count = items.length;
-    cart.total_quantity = lines.reduce((sum, { quantity }) => sum + quantity, 0);
+    cart.total_quantity = total(lines);
     ['subtotal_with_discount_excluding_tax', 'subtotal_including_tax', 'subtotal_excluding_tax',
       'grand_total', 'grand_total_excluding_tax']
       .filter((key) => cart.prices[key]).forEach((key) => { cart.prices[key] = money(subtotal); });
     return cart;
   };
 
+  const failure = (field, message, category) => {
+    const error = { message, path: [field], extensions: { category } };
+    return { data: { [field]: null }, graphqlErrors: [error], errors: [error] };
+  };
+
+  // Commerce's GetCartForUser: the cart must exist, be active and belong to the caller.
+  const cartForUser = (cartId, field) => {
+    const cart = carts.get(cartId);
+    if (!cart) return { error: failure(field, `Could not find a cart with ID "${cartId}"`, 'graphql-no-such-entity') };
+    if (!cart.active) return { error: failure(field, "The cart isn't active.", 'graphql-no-such-entity') };
+    if (cart.customer !== backend.signedIn) {
+      return { error: failure(field, `The current user cannot perform operations on cart "${cartId}"`, 'graphql-authorization') };
+    }
+    return { cart };
+  };
+
   const tooMany = { code: 'UNDEFINED', message: 'You have reached the maximum amount of items.' };
 
   const resolvers = {
-    GUEST_CART_QUERY: () => ({ data: { cart: cartJson(backend.lines) } }),
-    ADD_PRODUCTS_TO_CART_MUTATION: ({ cartItems }) => {
+    STORE_CONFIG_QUERY: () => ({ data: { storeConfig: fixture.storeConfig } }),
+    CREATE_GUEST_CART_MUTATION: () => {
+      if (backend.signedIn) return failure('createGuestCart', 'Use `Query.customerCart` for logged in customer.', 'graphql-already-exists');
+      const cartId = `cart-${carts.size}`;
+      carts.set(cartId, { lines: [], active: true, customer: false });
+      backend.guestCartId = cartId;
+      return { data: { createGuestCart: { cart: { id: cartId } } } };
+    },
+    GUEST_CART_QUERY: ({ cartId }) => {
+      const { cart, error } = cartForUser(cartId, 'cart');
+      return error ?? { data: { cart: cartJson(cartId, cart.lines) } };
+    },
+    CUSTOMER_CART_QUERY: () => {
+      if (!backend.signedIn) return failure('customer', "The current customer isn't authorized.", 'graphql-authorization');
+      return { data: { customer: { addresses: [] }, cart: cartJson('customer-cart', carts.get('customer-cart').lines) } };
+    },
+    MERGE_CARTS_MUTATION: ({ guestCartId, customerCartId }) => {
+      if (!backend.signedIn) return failure('mergeCarts', "The current customer isn't authorized.", 'graphql-authorization');
+      const guest = carts.get(guestCartId);
+      if (!guest) return failure('mergeCarts', `Could not find a cart with ID "${guestCartId}"`, 'graphql-no-such-entity');
+      if (!guest.active) return failure('mergeCarts', "The cart isn't active.", 'graphql-no-such-entity');
+      const destination = carts.get(customerCartId);
+      guest.lines.forEach(({ sku, quantity }) => {
+        const line = destination.lines.find((candidate) => candidate.sku === sku);
+        if (line) line.quantity += quantity;
+        else destination.lines.push({ uid: newUid(), sku, quantity });
+      });
+      guest.active = false;
+      backend.merges.push({ guestCartId, customerCartId });
+      return { data: { mergeCarts: cartJson(customerCartId, destination.lines) } };
+    },
+    ADD_PRODUCTS_TO_CART_MUTATION: ({ cartId, cartItems }) => {
+      const { cart, error } = cartForUser(cartId, 'addProductsToCart');
+      if (error) return error;
+      const before = total(cart.lines);
+      const requested = {};
+      cartItems.forEach(({ sku, quantity }) => {
+        requested[sku] = (requested[sku] ?? 0) + quantity;
+      });
+      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)) {
+        return failure('addProductsToCart', tooMany.message, 'graphql-input');
+      }
       const userErrors = [];
       cartItems.forEach(({ sku, quantity }) => {
         if (!fixture.items[sku]) {
           userErrors.push({ code: 'PRODUCT_NOT_FOUND', message: `Could not find a product with SKU "${sku}"` });
           return;
         }
-        if (total(backend.lines) + quantity > maxQuantity) {
-          userErrors.push(tooMany);
-          return;
-        }
-        const line = backend.lines.find((candidate) => candidate.sku === sku);
+        const line = cart.lines.find((candidate) => candidate.sku === sku);
         if (line) line.quantity += quantity;
-        else backend.lines.push({ uid: `uid-${nextUid++}`, sku, quantity }); // eslint-disable-line no-plusplus
+        else cart.lines.push({ uid: newUid(), sku, quantity });
       });
       return {
-        data: { addProductsToCart: { cart: cartJson(backend.lines), user_errors: userErrors } },
+        data: {
+          addProductsToCart: { cart: cartJson(cartId, cart.lines), user_errors: userErrors },
+        },
         committed: userErrors.length < cartItems.length,
         errors: userErrors,
       };
     },
-    UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartItems }) => {
-      const requested = structuredClone(backend.lines);
+    UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartId, cartItems }) => {
+      const { cart, error: accessError } = cartForUser(cartId, 'updateCartItems');
+      if (accessError) return accessError;
+      const requested = structuredClone(cart.lines);
       let error = null;
       cartItems.every(({ cart_item_uid: uid, quantity }) => {
         const index = requested.findIndex((line) => line.uid === uid);
@@ -104,30 +186,38 @@ export function createCartBackend({ maxQuantity = 5, holdResponses = false } = {
         }
         return !error;
       });
-      if (!error) backend.lines = requested;
+      if (!error) cart.lines = requested;
       return {
-        data: { updateCartItems: { cart: cartJson(requested), errors: error ? [error] : [] } },
+        data: {
+          updateCartItems: { cart: cartJson(cartId, requested), errors: error ? [error] : [] },
+        },
         committed: !error,
         errors: error ? [error] : [],
       };
     },
   };
 
-  backend.fetch = (_url, init) => {
-    const { query, variables } = JSON.parse(init.body);
+  backend.fetch = (url, init = {}) => {
+    const { query, variables = {} } = init.body
+      ? JSON.parse(init.body)
+      : { query: new URL(url).searchParams.get('query') };
     const operation = query.match(/(?:mutation|query)\s+(\w+)/)?.[1];
     const resolver = resolvers[operation];
     if (!resolver) return Promise.reject(new Error(`Unexpected GraphQL operation: ${operation}`));
-    const fault = operation === 'GUEST_CART_QUERY' ? 'none' : (backend.faults.shift() ?? 'none');
+    const tracked = CHANGES.has(operation);
+    const fault = tracked ? (backend.faults.shift() ?? 'none') : 'none';
     const request = {
       operation, variables, fault, committed: false, errors: [],
     };
-    if (operation !== 'GUEST_CART_QUERY') backend.requests.push(request);
+    if (tracked) backend.requests.push(request);
     if (fault === 'network-before-commit') return Promise.reject(new TypeError('Failed to fetch'));
-    const { data, committed = false, errors = [] } = resolver(variables);
+    const {
+      data, graphqlErrors, committed = false, errors = [],
+    } = resolver(variables);
     Object.assign(request, { committed, errors });
-    const response = () => new Response(JSON.stringify({ data }), { headers: { 'content-type': 'application/json' } });
-    if (!holdResponses || operation === 'GUEST_CART_QUERY') return Promise.resolve(response());
+    const body = JSON.stringify({ data, ...(graphqlErrors && { errors: graphqlErrors }) });
+    const response = () => new Response(body, { headers: { 'content-type': 'application/json' } });
+    if (!holdResponses || !tracked) return Promise.resolve(response());
     return new Promise((resolve) => { backend.held.push(() => resolve(response())); });
   };
 
