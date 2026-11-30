@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, fieldValues, serverAddresses, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, serverAddresses,
+  serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -82,6 +83,39 @@ test('server addresses come only from carts with full billing and shipping addre
     data: { cart: { billing_address: { ...address, city: 'Dallas' }, shipping_addresses: [address] } },
   });
   assert.notEqual(moved.billing, moved.shipping);
+});
+
+test('server cart reports only the selections and total present in the response', () => {
+  assert.deepEqual(serverCart({ data: { cart: { email: 'x' } } }), {});
+  assert.deepEqual(serverCart({ data: null, errors: [{ message: 'x' }] }), {});
+  assert.deepEqual(serverCart({
+    data: {
+      setPaymentMethodOnCart: {
+        cart: {
+          shipping_addresses: [{ selected_shipping_method: { carrier_code: 'flatrate', method_code: 'flatrate', amount: { value: 15 } } }],
+          selected_payment_method: { code: 'cashondelivery' },
+          itemsV2: { items: [{ prices: { price: { value: 10 } } }] },
+        },
+      },
+    },
+  }), { shipping: { code: 'flatrate - flatrate', amount: 15 }, payment: 'cashondelivery' });
+  assert.deepEqual(serverCart({
+    data: {
+      cart: {
+        prices: { grand_total: { value: 45 } },
+        shipping_addresses: [{ selected_shipping_method: null }],
+        selected_payment_method: { code: '' },
+      },
+    },
+  }), { grandTotal: 45, shipping: null, payment: null });
+});
+
+test('displayed amounts parse currency, thousands separators and free shipping', () => {
+  assert.equal(displayedAmount('Total$1,234.50'), 1234.5);
+  assert.equal(displayedAmount('Free'), 0);
+  assert.equal(displayedAmount('-$5.00'), -5);
+  assert.equal(displayedAmount('Calculated at checkout'), null);
+  assert.equal(displayedAmount(undefined), null);
 });
 
 test('amount property rejects nonfinite, negative and nonnumeric totals', () => {

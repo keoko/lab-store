@@ -1,5 +1,5 @@
 import { extract } from '@antithesishq/bombadil/browser';
-import { serverAddresses } from './checkout-fuzz-policy.mjs';
+import { serverAddresses, serverCart } from './checkout-fuzz-policy.mjs';
 
 export const checkoutState = extract(({ document, window }) => {
   let quantity = 0;
@@ -62,12 +62,15 @@ export function backendProbe(window) {
     backendErrors: [],
     lastAddressErrorAt: -1,
     addresses: null,
+    lastMethodErrorAt: -1,
+    cart: {},
     visibleFeedback: [],
     feedbackAppearedAt: [],
   };
   window.bombadilFetchProbe = probe;
   const record = (at, operation, messages) => {
     if (/address/i.test(operation)) probe.lastAddressErrorAt = Math.max(probe.lastAddressErrorAt, at);
+    if (/method/i.test(operation)) probe.lastMethodErrorAt = Math.max(probe.lastMethodErrorAt, at);
     probe.backendErrors.push({
       at,
       operation,
@@ -93,6 +96,9 @@ export function backendProbe(window) {
             probe.addresses = { at, operation: operationName(args), ...addresses };
           }
           const operation = operationName(args);
+          Object.entries(serverCart(body)).forEach(([key, value]) => {
+            if (!probe.cart[key] || probe.cart[key].at <= at) probe.cart[key] = { at, value };
+          });
           if (!Array.isArray(body?.errors) || !body.errors.length) {
             // A later accepted save of the same operation supersedes earlier rejections.
             probe.backendErrors.forEach((error) => {

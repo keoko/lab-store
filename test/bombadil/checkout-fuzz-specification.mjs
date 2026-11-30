@@ -5,7 +5,8 @@ import {
 import { checkoutExploration } from './checkout-specification.mjs';
 import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, methodRadioNames,
+  toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
@@ -26,6 +27,8 @@ const backend = extract(({ window }) => {
     errors: probe.backendErrors.map((error) => ({ ...error, at: Math.round(error.at) })),
     addresses: probe.addresses,
     lastAddressErrorAt: probe.lastAddressErrorAt,
+    cart: probe.cart,
+    lastMethodErrorAt: probe.lastMethodErrorAt,
   };
 });
 
@@ -69,6 +72,16 @@ const campaignState = extract(({ document, window }) => {
     }),
     amountsValid: cartAmountsAreValid(cart),
     billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
+    methods: methodRadioNames.flatMap((name) => [...document.querySelectorAll(`input[name="${name}"]`)]
+      .filter((input) => visible(input.closest('label') || input))
+      .map((input) => ({ name, value: input.value }))),
+    shippingMethod: document.querySelector('input[name="shipping-method"]:checked')?.value ?? null,
+    paymentMethod: document.querySelector('input[name="payment-method"]:checked')?.value ?? null,
+    poReference: document.getElementById('reference-number')?.value.trim() ?? '',
+    summary: visible(document.querySelector('.cart-order-summary__total')) ? {
+      total: displayedAmount(document.querySelector('.cart-order-summary__total')?.textContent),
+      shipping: displayedAmount(document.querySelector('.checkout-estimate-shipping__price')?.textContent),
+    } : null,
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
   };
 });
@@ -100,6 +113,13 @@ const toggle = registerCustomAction('fuzzCheckoutToggle', async (document, windo
   if (window.location.pathname !== '/checkout' || !toggleSelectors.includes(selector)) return;
   const element = document.querySelector(selector);
   if (element && !element.disabled && element.type === 'checkbox') element.click();
+});
+
+const method = registerCustomAction('fuzzCheckoutMethod', async (document, window, name, value) => {
+  if (window.location.pathname !== '/checkout' || !methodRadioNames.includes(name)) return;
+  const input = [...document.querySelectorAll(`input[name="${name}"]`)]
+    .find((candidate) => candidate.value === value);
+  if (input && !input.disabled && !input.checked) input.click();
 });
 
 const region = registerCustomAction('fuzzCheckoutRegion', async (document, window, id, value) => {
@@ -163,6 +183,8 @@ export const checkoutMutations = weighted([
     .map((value) => hold(id, value)))).when(exploring)],
   [3, actions(() => campaignState.current.toggles
     .map((selector) => toggle(selector))).when(exploring)],
+  [3, actions(() => campaignState.current.methods
+    .map(({ name, value }) => method(name, value))).when(exploring)],
   [2, actions(() => campaignState.current.regions
     .map(({ id, value }) => region(id, value))).when(exploring)],
   [2, actions(() => (campaignState.current.path === '/checkout' ? [restore()] : [])).when(exploring)],
@@ -201,5 +223,39 @@ export const billingFollowsShipping = always(() => {
     return backend.current.page !== page || campaignState.current.billToShipping !== true
       || !addresses || addresses.billing === addresses.shipping
       || lastAddressErrorAt >= addresses.at;
+  }).within(5, 'seconds');
+});
+
+// The checked shipping and payment radios must converge on the cart's saved selections, as
+// reported by the latest cart response. Inconclusive until the server has reported the
+// selection, while the latest method save is rejected, while the server has no selection
+// because no full address has been saved yet, and for purchase order without a reference
+// number (the drop-in saves it only once one is entered).
+export const selectedMethodsMatchServer = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const { cart, lastMethodErrorAt, addresses } = backend.current;
+    const { shippingMethod, paymentMethod, poReference } = campaignState.current;
+    const agrees = (selected, server, saved) => selected === null || !server
+      || server.at <= lastMethodErrorAt || (saved === null && !addresses) || selected === saved;
+    return backend.current.page !== page
+      || (agrees(shippingMethod, cart.shipping, cart.shipping?.value?.code ?? null)
+        && ((paymentMethod === 'purchaseorder' && !poReference)
+          || agrees(paymentMethod, cart.payment, cart.payment?.value ?? null)));
+  }).within(5, 'seconds');
+});
+
+// The order summary's Total and Shipping must converge on the cart's grand total and selected
+// shipping amount. Inconclusive while the summary is hidden or a value is not reported.
+const sameAmount = (shown, server) => shown === null || server == null
+  || Math.abs(shown - server) < 0.005;
+export const summaryMatchesServer = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const { cart } = backend.current;
+    const { summary } = campaignState.current;
+    return backend.current.page !== page || !summary
+      || (sameAmount(summary.total, cart.grandTotal?.value)
+        && sameAmount(summary.shipping, cart.shipping?.value?.amount));
   }).within(5, 'seconds');
 });

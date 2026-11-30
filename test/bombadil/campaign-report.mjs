@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
-  'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'restoreCheckoutFields',
+  'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'fuzzCheckoutMethod', 'restoreCheckoutFields',
 ]);
 
 export function createRunReport(trace) {
@@ -46,7 +46,7 @@ export function recordTraceState(report, row) {
     const name = action.Custom?.name || (typeof action === 'string' ? action : Object.keys(action)[0]);
     report.actionKinds.add(name);
     if (mutationNames.has(name)) report.mutations += 1;
-    if (name === 'fuzzCheckoutField' || name === 'fuzzCheckoutFieldAndHold') {
+    if (['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutMethod'].includes(name)) {
       report.inputPairs.add(JSON.stringify(action.Custom.arguments));
       report.recentInputs = [...report.recentInputs, action.Custom.arguments].slice(-5);
     }

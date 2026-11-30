@@ -168,6 +168,26 @@ have been seen yet or when the latest address save was rejected (that error is
 judged by `backendErrorsAreShown`). In a five-minute live campaign, all 87
 checked states with addresses had matching billing and shipping.
 
+`fuzzCheckoutMethod` clicks a visible shipping or payment method radio, and the
+purchase-order reference number is fuzzed like other fields. Two properties compare
+these selections with the cart the server returns (any cart response counts):
+
+- `selectedMethodsMatchServer`: the checked shipping and payment radios must match
+  the saved `selected_shipping_method` and `selected_payment_method` within five
+  seconds. Inconclusive while the latest method save is rejected, while the
+  server has no selection and no full address has been saved on the page (a new
+  cart pre-selects check/money order in the UI, but it can only be saved once an
+  address is), and for purchase order without a reference number (the drop-in
+  saves it only once one is entered and shows "Reference number is required").
+- `summaryMatchesServer`: the order summary's Total and Shipping ("Free" counts as
+  0) must match the cart's `grand_total` and selected shipping amount within five
+  seconds. It compares the displayed total with `grand_total`, so stores that
+  display totals excluding tax would need adjusting.
+
+A five-minute live campaign with free/flat-rate shipping and four offline payment
+methods clicked every method and found no mismatches (67 states with a saved
+payment method to compare, 383 summary states).
+
 Each first violation in `summary.json` includes the last five field edits
 (`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
 start, header/cart/checkout block status, checkout element count, completed and

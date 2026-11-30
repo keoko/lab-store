@@ -165,6 +165,89 @@ test('unchecked bill-to-shipping allows a different billing address', {
   assert.equal(result.code, 0, result.output);
 });
 
+// The server has saved flat rate ($15), check/money order and a $45 grand total.
+async function checkCartSelections(context, {
+  shipping, payment, total, extraMarkup = '',
+}) {
+  const radio = (name, value, checked) => `<label><input type="radio" name="${name}"
+    value="${value}" ${checked ? 'checked' : ''}> ${value}</label>`;
+  const result = await runProbeFixture(context, {
+    graphql: {
+      data: {
+        setShippingMethodsOnCart: {
+          cart: {
+            prices: { grand_total: { value: 45, currency: 'USD' } },
+            shipping_addresses: [{
+              selected_shipping_method: {
+                carrier_code: 'flatrate', method_code: 'flatrate', amount: { value: 15 },
+              },
+            }],
+            selected_payment_method: { code: 'checkmo' },
+          },
+        },
+      },
+    },
+    markup: `${['freeshipping - freeshipping', 'flatrate - flatrate']
+      .map((value) => radio('shipping-method', value, value === shipping)).join('')
+      + ['checkmo', 'banktransfer', 'purchaseorder'].map((value) => radio('payment-method', value, value === payment)).join('')
+    }<div class="cart-order-summary__shipping"><span class="checkout-estimate-shipping__price">
+        ${total === 45 ? '$15.00' : 'Free'}</span></div>
+        <div class="cart-order-summary__total">Total $${total}.00</div>${extraMarkup}`,
+    properties: ['selectedMethodsMatchServer', 'summaryMatchesServer'],
+  });
+  assert.ok(result.backend.some((value) => value?.cart?.payment), 'The fixture must observe the cart.');
+  return result;
+}
+
+test('radios and summary that agree with the saved cart pass', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkCartSelections(context, {
+    shipping: 'flatrate - flatrate', payment: 'checkmo', total: 45,
+  });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('a checked method the server did not save fails only the method property', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkCartSelections(context, {
+    shipping: 'flatrate - flatrate', payment: 'banktransfer', total: 45,
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['selectedMethodsMatchServer']);
+});
+
+test('purchase order is judged only once a reference number is entered', {
+  timeout: 40000,
+}, async (context) => {
+  const blank = await checkCartSelections(context, {
+    shipping: 'flatrate - flatrate',
+    payment: 'purchaseorder',
+    total: 45,
+    extraMarkup: '<input id="reference-number" value=" ">',
+  });
+  assert.equal(blank.code, 0, blank.output);
+  const entered = await checkCartSelections(context, {
+    shipping: 'flatrate - flatrate',
+    payment: 'purchaseorder',
+    total: 45,
+    extraMarkup: '<input id="reference-number" value="PO-1001">',
+  });
+  assert.equal(entered.code, 2, entered.output);
+  assert.deepEqual(entered.violations, ['selectedMethodsMatchServer']);
+});
+
+test('a stale order summary fails only the summary property', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkCartSelections(context, {
+    shipping: 'flatrate - flatrate', payment: 'checkmo', total: 30,
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['summaryMatchesServer']);
+});
+
 test('backend error without visible feedback fails only the feedback property', {
   timeout: 40000,
 }, async (context) => {

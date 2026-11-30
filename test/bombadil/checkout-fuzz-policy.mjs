@@ -2,7 +2,9 @@ export const addressFields = ['firstname', 'lastname', 'street', 'city', 'postco
 export const checkoutFieldIds = [
   'customer-email',
   ...['shipping', 'billing'].flatMap((prefix) => addressFields.map((field) => `${prefix}_${field}`)),
+  'reference-number',
 ];
+export const methodRadioNames = ['shipping-method', 'payment-method'];
 
 export const toggleSelectors = [
   'input[name="checkout-bill-to-shipping-address__checkbox"]',
@@ -15,6 +17,7 @@ export function fieldValues(id) {
     return ['', 'not-an-email', 'test@', 'bombadil@example.invalid', 'test+checkout@example.invalid',
       ' test@example.invalid ', `${'a'.repeat(65)}@example.invalid`];
   }
+  if (id === 'reference-number') return ['', 'PO-1001', ' ', 'X'.repeat(256)];
   if (id.endsWith('_postcode')) return ['', '0', '78758', '10001', '00000', '12345-6789', 'ABCDE', ' 78758 '];
   if (id.endsWith('_telephone')) return ['', '0', '2025550100', '+1 (202) 555-0100', 'abc', '1'.repeat(32)];
   if (id.endsWith('_street')) return ['', '100 Test Street', '101 Test Street', "12 O'Example Lane", ' ', 'X'.repeat(256)];
@@ -59,4 +62,40 @@ export function serverAddresses(body) {
     }
   }
   return null;
+}
+
+// Cart selections and total from a GraphQL body. Only fields present in the response are
+// returned: `shipping` is `{code, amount}` ("carrier - method", matching the radio value) or
+// null, `payment` is a method code or null, and `grandTotal` is a number or null.
+export function serverCart(body) {
+  const cart = {};
+  const stack = [body?.data];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node && typeof node === 'object') {
+      if (!('grandTotal' in cart) && node.prices && 'grand_total' in node.prices) {
+        cart.grandTotal = node.prices.grand_total?.value ?? null;
+      }
+      if (!('payment' in cart) && 'selected_payment_method' in node) {
+        cart.payment = node.selected_payment_method?.code || null;
+      }
+      const address = Array.isArray(node.shipping_addresses) ? node.shipping_addresses[0] : null;
+      if (!('shipping' in cart) && address && 'selected_shipping_method' in address) {
+        const method = address.selected_shipping_method;
+        cart.shipping = method?.carrier_code
+          ? { code: `${method.carrier_code} - ${method.method_code}`, amount: method.amount?.value ?? null }
+          : null;
+      }
+      stack.push(...Object.values(node));
+    }
+  }
+  return cart;
+}
+
+// "$1,234.50" -> 1234.5, "Free" -> 0, anything else -> null.
+export function displayedAmount(text) {
+  if (typeof text !== 'string') return null;
+  if (/\bfree\b/i.test(text)) return 0;
+  const match = text.match(/(-?)[^\d-]*([\d,]+(?:\.\d+)?)/);
+  return match ? Number(`${match[1]}${match[2].replace(/,/g, '')}`) : null;
 }
