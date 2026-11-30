@@ -12,71 +12,96 @@ import { checkoutFieldIds } from './checkout-fuzz-policy.mjs';
 const root = new URL('../../', import.meta.url);
 const binary = fileURLToPath(new URL('node_modules/.bin/bombadil', root));
 const specification = fileURLToPath(new URL('checkout-fuzz-specification.mjs', import.meta.url));
-const phoneRejection = 'FetchError: The shipping address contains invalid data: Invalid Phone Number. '
-  + 'Please use 0-9, +, -, (, ), ., / and space.';
+const phoneRejection = 'The shipping address contains invalid data: Invalid Phone Number.';
 
-async function checkRejectionFeedback(context, { value, hint }) {
+// Serves a page that issues one GraphQL mutation after the probe is installed. The backend
+// rejects it; the page logs the drop-in style console error and optionally renders a hint.
+async function checkBackendFeedback(context, { showHint, staleHint }) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
-  const directory = await mkdtemp(`${fileURLToPath(parent)}rejection-feedback-`);
+  const directory = await mkdtemp(`${fileURLToPath(parent)}backend-feedback-`);
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const html = `${directory}/fixture.html`;
   const spec = `${directory}/specification.mjs`;
   const trace = `${directory}/trace.bin`;
-  await writeFile(html, `<html><body><div class="dropin-field">
-    <div class="dropin-field__content"><input id="shipping_telephone" value="${value}"></div>
-    ${hint ? '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>' : ''}
-  </div><script>
-    setTimeout(() => console.error(${JSON.stringify(phoneRejection)}), 500);
-  </script></body></html>`);
+  const hint = '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>';
+  const server = createServer((request, response) => {
+    if (request.url === '/graphql') {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ data: null, errors: [{ message: phoneRejection }] }));
+      return;
+    }
+    response.setHeader('Content-Type', 'text/html');
+    response.end(`<html><body><div class="dropin-field" id="field">
+      <input id="shipping_telephone" value="abc">${staleHint ? hint : ''}
+    </div><script>
+      setTimeout(async () => {
+        const response = await fetch('/graphql', {
+          method: 'POST',
+          body: 'mutation setShippingAddressOnCart { x }',
+        });
+        const body = await response.json();
+        console.error('FetchError: ' + body.errors[0].message);
+        ${showHint ? `document.getElementById('field').insertAdjacentHTML('beforeend', ${JSON.stringify(hint)});` : ''}
+      }, 1500);
+    </script></body></html>`);
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  context.after(() => new Promise((resolve) => { server.close(resolve); }));
   await writeFile(spec, `
-    export { noConsoleErrors, serverRejectionsAreShown } from ${JSON.stringify(specification)};
+    export { noConsoleErrors, backendErrorsAreShown } from ${JSON.stringify(specification)};
     import { actions, registerCustomAction } from '@antithesishq/bombadil/browser';
     const pause = registerCustomAction('testPause', async (_document, window) => {
       await new Promise(resolve => window.setTimeout(resolve, 100));
     });
     export const tick = actions(() => [pause()]);
   `);
-  const result = spawnSync(binary, [
-    'browser', 'test', '--headless', '--time-limit', '6s',
-    '--output-path', trace, pathToFileURL(html).href, spec,
-  ], { encoding: 'utf8', timeout: 25000, maxBuffer: 16 * 1024 * 1024 });
+  const result = await new Promise((resolve) => {
+    const child = spawn(binary, [
+      'browser', 'test', '--headless', '--time-limit', '8s', '--output-path', trace,
+      `http://127.0.0.1:${server.address().port}/`, spec,
+    ]);
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.stderr.on('data', (chunk) => { output += chunk; });
+    child.on('close', (code) => resolve({ code, output }));
+  });
   const inspection = spawnSync(binary, ['trace', trace, '--json'], {
     encoding: 'utf8', timeout: 10000, maxBuffer: 16 * 1024 * 1024,
   });
   assert.equal(inspection.status, 0, inspection.error?.message || inspection.stderr);
   const rows = inspection.stdout.trim().split('\n').map(JSON.parse);
-  const rejected = rows.some((row) => row.metadata.snapshots.some((snapshot) => (
-    snapshot.name === 'campaignConsole' && snapshot.value.rejectedFields.includes('shipping_telephone')
+  const observed = rows.some((row) => row.metadata.snapshots.some((snapshot) => (
+    snapshot.name === 'backend' && snapshot.value.errors.some((error) => (
+      error.operation === 'setShippingAddressOnCart' && error.messages[0] === phoneRejection))
   )));
-  assert.ok(rejected, 'The fixture must observe the server rejection.');
+  assert.ok(observed, 'The fixture must observe the backend error.');
   return {
-    code: result.status,
-    output: result.error?.message || result.stdout + result.stderr,
+    ...result,
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
 
-test('server rejection without visible field feedback fails only the feedback property', {
+test('backend error without visible feedback fails only the feedback property', {
   timeout: 40000,
 }, async (context) => {
-  const result = await checkRejectionFeedback(context, { value: 'abc', hint: false });
+  const result = await checkBackendFeedback(context, { showHint: false, staleHint: false });
   assert.equal(result.code, 2, result.output);
-  assert.deepEqual(result.violations, ['serverRejectionsAreShown']);
+  assert.deepEqual(result.violations, ['backendErrorsAreShown']);
 });
 
-test('server rejection with visible field feedback passes', {
+test('backend error followed by visible feedback passes', {
   timeout: 40000,
 }, async (context) => {
-  const result = await checkRejectionFeedback(context, { value: 'abc', hint: true });
+  const result = await checkBackendFeedback(context, { showHint: true, staleHint: false });
   assert.equal(result.code, 0, result.output);
 });
 
-test('stale rejection after the field holds a valid value is not attributed to it', {
+test('error UI already visible before the backend error does not count as feedback', {
   timeout: 40000,
 }, async (context) => {
-  const result = await checkRejectionFeedback(context, { value: '2025550100', hint: false });
-  assert.equal(result.code, 0, result.output);
+  const result = await checkBackendFeedback(context, { showHint: false, staleHint: true });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['backendErrorsAreShown']);
 });
 
 test('real fuzz campaign mutates checkout in isolated browser profiles without submitting forms', {

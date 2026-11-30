@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
-  breaksServerRule, cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -57,21 +57,6 @@ test('checkout input corpus contains bounded valid and invalid cases but no subm
   assert.ok(checkoutFieldIds.every((id) => !/password|card|submit|order/.test(id)));
   assert.ok(toggleSelectors.every((selector) => selector.includes('checkbox')));
   assert.ok(checkoutFieldIds.flatMap(fieldValues).every((value) => value.length <= 256));
-});
-
-test('server-rule classifier attributes rejections only to values breaking the stated rule', () => {
-  assert.equal(breaksServerRule('customer-email', `${'a'.repeat(65)}@example.invalid`), true);
-  assert.equal(breaksServerRule('customer-email', 'test@'), true);
-  assert.equal(breaksServerRule('customer-email', `${'a'.repeat(64)}@example.invalid`), false);
-  assert.equal(breaksServerRule('customer-email', 'bombadil@example.invalid'), false);
-  assert.equal(breaksServerRule('shipping_telephone', 'abc'), true);
-  ['0', '2025550100', '+1 (202) 555-0100', ''].forEach((value) => {
-    assert.equal(breaksServerRule('shipping_telephone', value), false, value);
-  });
-  assert.equal(breaksServerRule('shipping_city', 'abc'), false);
-  assert.equal(breaksServerRule('shipping_lastname', ' '), true);
-  assert.equal(breaksServerRule('billing_lastname', 'Austin'), false);
-  assert.equal(breaksServerRule('customer-email', null), false);
 });
 
 test('amount property rejects nonfinite, negative and nonnumeric totals', () => {
@@ -129,5 +114,27 @@ test('campaign reporting counts distinct inputs, repeated violations, resets and
   const [stall] = late.violations.values();
   assert.deepEqual(stall.recentInputs, [['shipping_postcode', 'ABCDE']]);
   assert.deepEqual(stall.diagnostics, { checkoutElements: 0 });
+  const silent = createRunReport('trace-3.bin');
+  recordTraceState(silent, {
+    index: 0,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action: { Custom: { name: 'fuzzCheckoutFieldAndHold', arguments: ['shipping_telephone', 'abc'] } },
+      snapshots: [{
+        name: 'backend',
+        value: {
+          errors: [
+            { operation: 'setGuestEmail', messages: ['Invalid email format'], shown: true },
+            { operation: 'setShippingAddressOnCart', messages: ['Invalid Phone Number'], shown: false },
+          ],
+        },
+      }],
+      violations: [{ name: 'backendErrorsAreShown', violation: {} }],
+    },
+  });
+  const [unshown] = silent.violations.values();
+  assert.equal(unshown.message, 'setShippingAddressOnCart: Invalid Phone Number');
+  assert.equal(silent.mutations, 1);
+  assert.deepEqual(unshown.recentInputs, [['shipping_telephone', 'abc']]);
   assert.equal(result.exploredRuns, 1);
 });

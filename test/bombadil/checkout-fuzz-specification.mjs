@@ -3,10 +3,9 @@ import {
   actions, extract, registerCustomAction, weighted,
 } from '@antithesishq/bombadil/browser';
 import { checkoutExploration } from './checkout-specification.mjs';
-import { checkoutState } from './checkout-state.mjs';
+import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
-  breaksServerRule, cartAmountsAreValid, checkoutFieldIds, fieldValues,
-  serverValidationErrors, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
@@ -19,16 +18,29 @@ export {
   checkoutBecomesUsable,
 } from './checkout-specification.mjs';
 
-const campaignConsole = extract((snapshot) => {
-  const errors = filterConsoleErrors(snapshot.console);
+const backend = extract(({ window }) => {
+  const probe = backendProbe(window);
   return {
-    unexpected: errors.filter((entry) => !(entry.message in serverValidationErrors)),
-    rejectedFields: [...new Set(errors.flatMap((entry) => serverValidationErrors[entry.message]
-      || []))],
+    page: probe.page,
+    now: Math.round(window.performance.now()),
+    errors: probe.backendErrors.map((error) => ({ ...error, at: Math.round(error.at) })),
   };
 });
 
-// Expected server rejections are checked by serverRejectionsAreShown instead.
+// Drop-ins log backend errors as "FetchError: ..." after the response; those are judged by
+// backendErrorsAreShown instead. Other console errors, or ones without a recent backend
+// error on the same page, still fail.
+const campaignConsole = extract((snapshot) => {
+  const errors = filterConsoleErrors(snapshot.console);
+  const probe = backendProbe(snapshot.window);
+  const now = snapshot.window.performance.now();
+  const recentBackendError = probe.backendErrors.some((error) => now - error.at < 10000);
+  return {
+    unexpected: errors.filter((entry) => !(recentBackendError
+      && entry.message.startsWith('FetchError: '))),
+  };
+});
+
 export const noConsoleErrors = always(() => campaignConsole.current.unexpected.length === 0);
 
 const campaignState = extract(({ document, window }) => {
@@ -54,29 +66,31 @@ const campaignState = extract(({ document, window }) => {
         : [];
     }),
     amountsValid: cartAmountsAreValid(cart),
-    feedback: Object.fromEntries([...new Set(Object.values(serverValidationErrors).flat())]
-      .map((id) => {
-        const shown = document.getElementById(id);
-        const element = visible(shown) ? shown : null;
-        const field = element?.closest('.dropin-field') || element?.parentElement?.parentElement;
-        const hint = [...(field?.querySelectorAll('.dropin-field__hint--error') || [])]
-          .some((node) => node.textContent.trim() && node.getBoundingClientRect().height > 0);
-        return [id, { value: element ? element.value : null, hint }];
-      })),
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
   };
 });
 
-const edit = registerCustomAction('fuzzCheckoutField', async (document, window, id, value) => {
-  if (window.location.pathname !== '/checkout' || !fieldValues(id).includes(value)) return;
+function applyEdit(document, window, id, value) {
+  if (window.location.pathname !== '/checkout' || !fieldValues(id).includes(value)) return false;
   const element = document.getElementById(id);
-  if (!element || element.disabled || element.closest('[hidden], [inert]')) return;
+  if (!element || element.disabled || element.closest('[hidden], [inert]')) return false;
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
   element.focus();
   setter.call(element, value);
   element.dispatchEvent(new window.Event('input', { bubbles: true }));
   element.dispatchEvent(new window.Event('change', { bubbles: true }));
   element.blur();
+  return true;
+}
+
+const edit = registerCustomAction('fuzzCheckoutField', async (document, window, id, value) => {
+  applyEdit(document, window, id, value);
+});
+
+// Leaves the value untouched long enough for the debounced save and its error UI to land.
+const hold = registerCustomAction('fuzzCheckoutFieldAndHold', async (document, window, id, value) => {
+  if (!applyEdit(document, window, id, value)) return;
+  await new Promise((resolve) => { window.setTimeout(resolve, 4000); });
 });
 
 const toggle = registerCustomAction('fuzzCheckoutToggle', async (document, window, selector) => {
@@ -142,6 +156,8 @@ export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.c
 export const checkoutMutations = weighted([
   [12, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
     .map((value) => edit(id, value)))).when(exploring)],
+  [4, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
+    .map((value) => hold(id, value)))).when(exploring)],
   [3, actions(() => campaignState.current.toggles
     .map((selector) => toggle(selector))).when(exploring)],
   [2, actions(() => campaignState.current.regions
@@ -160,13 +176,12 @@ export const campaignStaysInScope = always(() => (
 
 export const checkoutAmountsAreValid = always(() => campaignState.current.amountsValid);
 
-// When the server rejects a value the shopper still sees, the field must show an error.
-export const serverRejectionsAreShown = always(() => {
-  const { path, feedback } = campaignState.current;
-  const pending = campaignConsole.current.rejectedFields
-    .filter((id) => breaksServerRule(id, feedback[id]?.value))
-    .map((id) => [id, feedback[id].value]);
-  return eventually(() => campaignState.current.path !== path
-    || pending.every(([id, value]) => campaignState.current.feedback[id]?.hint
-      || campaignState.current.feedback[id]?.value !== value)).within(3, 'seconds');
+// Every backend error must be followed by newly visible error UI before the shopper's next
+// page. Feedback for any field counts, so concurrent unrelated hints can mask a silent error.
+export const backendErrorsAreShown = always(() => {
+  const { page, errors } = backend.current;
+  const pending = errors.filter((error) => !error.shown).map((error) => error.at);
+  return eventually(() => backend.current.page !== page
+    || pending.every((at) => backend.current.errors.some((error) => error.at === at
+      && error.shown))).within(4, 'seconds');
 });

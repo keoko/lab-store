@@ -31,27 +31,91 @@ export const checkoutState = extract(({ document, window }) => {
   };
 });
 
+// Error UI the shopper can see: field hints, alert banners, inline alerts and checkout errors.
+export const feedbackSelector = '.dropin-field__hint--error, .dropin-alert-banner, '
+  + '.dropin-in-line-alert, [role="alert"], .checkout__server-error';
+
+function operationName(args) {
+  const body = typeof args[1]?.body === 'string' ? args[1].body : '';
+  const url = String(args[0]?.url || args[0]);
+  let source = body;
+  try {
+    source ||= decodeURIComponent(url);
+  } catch {
+    source ||= url;
+  }
+  return source.match(/\b(mutation|query)\s+(\w+)/)?.[2] || 'unknown';
+}
+
+// Installed on the first snapshot of each page, so earlier requests are not observed.
+// Backend errors are timestamped on response arrival, before the page can react, and each
+// error is marked shown once error UI text newly appears at or after that time.
+export function backendProbe(window) {
+  if (window.bombadilFetchProbe) return window.bombadilFetchProbe;
+  const { document } = window;
+  const probe = {
+    page: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    inFlight: 0,
+    failed: [],
+    backendErrors: [],
+    visibleFeedback: [],
+    feedbackAppearedAt: [],
+  };
+  window.bombadilFetchProbe = probe;
+  const record = (at, operation, messages) => {
+    probe.backendErrors.push({
+      at, operation, messages, shown: probe.feedbackAppearedAt.some((time) => time >= at),
+    });
+    if (probe.backendErrors.length > 20) probe.backendErrors.shift();
+  };
+  const original = window.fetch;
+  window.fetch = async (...args) => {
+    probe.inFlight += 1;
+    const graphql = String(args[0]?.url || args[0]).includes('graphql');
+    try {
+      const response = await original.apply(window, args);
+      const at = window.performance.now();
+      if (!response.ok) probe.failed.push(`HTTP ${response.status}`);
+      if (graphql && !response.ok) record(at, operationName(args), [`HTTP ${response.status}`]);
+      if (graphql && response.ok) {
+        response.clone().json().then((body) => {
+          if (!Array.isArray(body?.errors) || !body.errors.length) return;
+          record(at, operationName(args), body.errors
+            .map((error) => String(error?.message ?? error).slice(0, 200)));
+        }).catch(() => {});
+      }
+      return response;
+    } catch (error) {
+      probe.failed.push(String(error?.message || error).slice(0, 120));
+      if (graphql) record(window.performance.now(), operationName(args), ['network error']);
+      throw error;
+    } finally {
+      probe.inFlight -= 1;
+    }
+  };
+  const poll = () => {
+    const now = window.performance.now();
+    const texts = [...new Set([...document.querySelectorAll(feedbackSelector)]
+      .filter((element) => element.getBoundingClientRect().height > 0)
+      .map((element) => element.textContent.trim())
+      .filter(Boolean))];
+    if (texts.some((text) => !probe.visibleFeedback.includes(text))) {
+      probe.feedbackAppearedAt.push(now);
+      if (probe.feedbackAppearedAt.length > 20) probe.feedbackAppearedAt.shift();
+      probe.backendErrors.forEach((error) => {
+        if (error.at <= now) Object.assign(error, { shown: true });
+      });
+    }
+    probe.visibleFeedback = texts;
+  };
+  poll();
+  window.setInterval(poll, 100);
+  return probe;
+}
+
 // Recorded in every checkout trace to explain readiness stalls; not used by properties.
 export const loadDiagnostics = extract(({ document, window }) => {
-  if (!window.bombadilFetchProbe) {
-    // Counts only requests started after the first snapshot of each page.
-    const probe = { inFlight: 0, failed: [] };
-    const original = window.fetch;
-    window.bombadilFetchProbe = probe;
-    window.fetch = async (...args) => {
-      probe.inFlight += 1;
-      try {
-        const response = await original.apply(window, args);
-        if (!response.ok) probe.failed.push(`HTTP ${response.status}`);
-        return response;
-      } catch (error) {
-        probe.failed.push(String(error?.message || error).slice(0, 120));
-        throw error;
-      } finally {
-        probe.inFlight -= 1;
-      }
-    };
-  }
+  backendProbe(window);
   const graphql = window.performance.getEntriesByType('resource')
     .filter((entry) => entry.name.includes('graphql'));
   const status = (selector) => document.querySelector(selector)?.dataset.blockStatus || null;

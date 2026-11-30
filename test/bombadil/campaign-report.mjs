@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
-  'fuzzCheckoutField', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'restoreCheckoutFields',
+  'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'restoreCheckoutFields',
 ]);
 
 export function createRunReport(trace) {
@@ -46,7 +46,7 @@ export function recordTraceState(report, row) {
     const name = action.Custom?.name || (typeof action === 'string' ? action : Object.keys(action)[0]);
     report.actionKinds.add(name);
     if (mutationNames.has(name)) report.mutations += 1;
-    if (name === 'fuzzCheckoutField') {
+    if (name === 'fuzzCheckoutField' || name === 'fuzzCheckoutFieldAndHold') {
       report.inputPairs.add(JSON.stringify(action.Custom.arguments));
       report.recentInputs = [...report.recentInputs, action.Custom.arguments].slice(-5);
     }
@@ -62,7 +62,12 @@ export function recordTraceState(report, row) {
     report.ordersObserved = Math.max(report.ordersObserved, observed);
   });
   metadata.violations.forEach((violation) => {
-    const detail = [...new Set(messages(violation.violation))].join('; ') || 'Property condition failed';
+    const unshown = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')
+      ?.value?.errors?.filter((error) => !error.shown)
+      .map((error) => `${error.operation}: ${error.messages.join(' | ')}`) || [];
+    const details = violation.name === 'backendErrorsAreShown' && unshown.length
+      ? unshown : messages(violation.violation);
+    const detail = [...new Set(details)].join('; ') || 'Property condition failed';
     const key = JSON.stringify([violation.name, detail]);
     const entry = report.violations.get(key) || {
       property: violation.name,

@@ -134,15 +134,27 @@ Inspect an individual trace with the printed command; reproduce it with
 `browser test` and the same specification, viewport and `--allow-url` boundaries,
 not `browser fuzz`.
 
-Malformed values can produce expected server validation errors in the browser
-console. In campaigns, only these exact messages (in `checkout-fuzz-policy.mjs`)
-are moved from `noConsoleErrors` to `serverRejectionsAreShown`: invalid email,
-invalid shipping phone, and `"lastname" is required` (whitespace-only last name).
-That property requires the rejected field, while it still holds a value breaking
-the stated rule, to show a visible error hint within three seconds, unless the
-value or page changes first. Stale rejections for repaired fields are ignored.
-Any other console error, including unobserved billing-address messages, still
-fails `noConsoleErrors`.
+**Every backend error must be shown to the shopper.** A `fetch` probe records each
+GraphQL response with an `errors[]` body, each non-2xx GraphQL response and each
+network failure, timestamped on arrival. A 100 ms in-page poller records when error
+UI text *newly* appears: `.dropin-field__hint--error`, `.dropin-alert-banner`,
+`.dropin-in-line-alert`, `[role="alert"]` or `.checkout__server-error`.
+`backendErrorsAreShown` requires new error UI after every backend error within
+four seconds, unless the shopper leaves the page. Error UI already visible before
+the error does not count. Feedback anywhere on the page counts, so an unrelated
+hint appearing at the same time can mask a silent error. A clean checkout load
+returned no GraphQL errors (0 of 17 calls), so no backend error is exempt.
+
+`fuzzCheckoutFieldAndHold` sets a field and leaves it for four seconds, so the
+debounced save and any error UI land before the next edit. Drop-ins also log
+backend errors to the console as `FetchError: ...`; in campaigns these are judged
+by `backendErrorsAreShown` instead of `noConsoleErrors`, but only when the probe
+recorded a backend error on the same page in the previous ten seconds. Other
+console errors still fail `noConsoleErrors`.
+
+Violation reports for `backendErrorsAreShown` name the operation and backend
+message of each unshown error, for example
+`setShippingAddressOnCartAndUseAsBilling: "firstname" is required. Enter and try again.`
 
 Each first violation in `summary.json` includes the last five field edits
 (`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
@@ -178,9 +190,10 @@ resources can fail independently of storefront correctness.
 `npm run test:bombadil:checks` also runs isolated browser fixtures to verify that
 temporary cache mismatches pass while persistent mismatches and malformed JSON
 fail. A multi-run checkout fixture also checks real trace input diversity and
-guards against form submissions. Rejection fixtures check that a server rejection
-without a visible hint fails only `serverRejectionsAreShown`, while a shown hint or
-a stale rejection passes. These fixtures do not contact Commerce.
+guards against form submissions. Backend-feedback fixtures serve a local GraphQL
+error and check that silence, or only pre-existing error UI, fails only
+`backendErrorsAreShown`, while newly shown feedback passes. These fixtures do not
+contact Commerce.
 
 ## Known console errors
 
@@ -218,6 +231,9 @@ Reproduction against a live backend is best-effort, not deterministic.
 ### Observed findings (sandbox, not yet fixed)
 
 - Shipping phone `abc` is rejected by the server, but the field shows no error.
+- A whitespace-only shipping first name (`" "`) passes client validation and is
+  rejected by `setShippingAddressOnCartAndUseAsBilling` with `"firstname" is
+  required`, but no error is shown.
 - An email with a 65-character local part is rejected by the server; the field
   shows the generic "We were unable to save your changes. Please try again later."
 - Once in a 30-minute campaign, the checkout form did not render for about

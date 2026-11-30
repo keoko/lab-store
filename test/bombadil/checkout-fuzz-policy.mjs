@@ -33,24 +33,3 @@ export function cartAmountsAreValid(cart) {
     && Number.isFinite(amount.value) && amount.value >= 0
     && typeof amount.currency === 'string' && amount.currency.length === 3);
 }
-
-// Server-side rejections caused deliberately by the input corpus, keyed to candidate fields.
-// The required-lastname message does not name the address, so both forms are candidates.
-export const serverValidationErrors = {
-  'FetchError: Email is invalid': ['customer-email'],
-  'FetchError: The shipping address contains invalid data: Invalid Phone Number. Please use 0-9, +, -, (, ), ., / and space.': ['shipping_telephone'],
-  'FetchError: "lastname" is required. Enter and try again.': ['shipping_lastname', 'billing_lastname'],
-};
-
-// True only when the current value breaks the rule the server reported, so stale
-// rejections arriving after a repair or a different value do not require feedback.
-export function breaksServerRule(id, value) {
-  if (typeof value !== 'string') return false;
-  if (id === 'customer-email') {
-    const parts = value.trim().split('@');
-    return parts.length !== 2 || parts[0].length > 64 || !/^\S+@\S+\.\S+$/.test(value.trim());
-  }
-  if (id === 'shipping_telephone') return /[^0-9+\-(). /\s]/.test(value);
-  if (id.endsWith('_lastname')) return value.trim() === '';
-  return false;
-}
