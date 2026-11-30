@@ -7,11 +7,13 @@ npm run test:hegel                         # ~10s
 HEGEL_TEST_CASES=1000 npm run test:hegel   # deeper run
 rm -rf .hegel                              # forget stored failing examples
 
-# Against the ACCS sandbox (guest carts only, no orders; minutes, not seconds)
-HEGEL_SANDBOX=1 node --test test/hegel/cart-sandbox.test.mjs test/hegel/cart-checkout-sandbox.test.mjs
+# Against the ACCS sandbox (no orders; minutes, not seconds)
+HEGEL_SANDBOX=1 node --test test/hegel/*-sandbox.test.mjs test/hegel/cart-model.test.mjs
 ```
 
-Sandbox tests are skipped unless `HEGEL_SANDBOX=1`, so CI only runs the in-memory suites.
+Sandbox tests are skipped unless `HEGEL_SANDBOX=1`, so CI only runs the in-memory suites. They use guest carts, and the sign-in tests create a throwaway `@example.com` customer that they delete afterwards.
+
+`todo` tests document known drop-in gaps. `todo-reporter.mjs` prints a GitHub Actions warning when one starts passing, so a drop-in upgrade that fixes a gap is noticed. `.github/workflows/dropin-canary.yaml` runs the suite weekly against the latest published drop-ins.
 
 ## How it works
 
@@ -22,6 +24,8 @@ Sandbox tests are skipped unless `HEGEL_SANDBOX=1`, so CI only runs the in-memor
 - `cart.test.mjs` interleaves adds, quantity updates and removals. After settling, it checks that each call rejects if and only if its request failed, and that both the published `cart/data` cart and the persisted cart match the backend.
 - `sign-in.test.mjs` signs a guest in while cart changes are in flight. The backend models Commerce cart ownership (a customer token can't change a guest cart), `customerCart` and `mergeCarts`. After settling, it checks that the shopper's items were merged into the customer cart, no active guest cart with items is left behind, and the published cart matches it.
 - `sandbox.mjs` is a `fetch` for drop-ins that talks to the ACCS sandbox. It sends requests one at a time, so the commit order is known, and can hold real responses and deliver them in any order. `cart-sandbox.test.mjs` runs the cart properties against it and also compares row totals, subtotal and grand total with Commerce. `cart-checkout-sandbox.test.mjs` loads the cart and checkout drop-ins into one realm, as on the checkout page. It interleaves cart changes with shipping-address changes and checks that checkout shows the address and shipping rates Commerce has.
+- `cart-model.test.mjs` checks the cart model itself: it sends the same random add and update sequences to `createCartBackend()` and to the sandbox, and compares errors, response lines and stored lines.
+- `sign-in-sandbox.test.mjs` signs a real customer in with the guest cart on the sandbox.
 - Each suite has a sensitivity test that seeds a stale-publish bug into the bundle in memory and asserts that the property catches it.
 
 ## Known gap: partial address commit (`todo`)
@@ -39,11 +43,16 @@ Both reproduced against the ACCS sandbox with a guest cart.
 
 - **No request ordering.** Whichever response arrives last is published. Hegel's minimal case is two adds of the same SKU whose responses arrive in reverse order; the cart shows 1 while Commerce holds 2. Confirmed by delivering real sandbox responses in reverse. Cart lines can update concurrently in the UI.
 
-The sandbox caps a cart at 3 units. An add over the cap fails as a whole with a top-level `graphql-input` error. An update over the cap is rolled back, but its response echoes the requested quantities. The in-memory backend follows the same rules.
+The sandbox caps a cart at 3 units, checked per line against the cart stored before the request. An add over the cap fails as a whole with a top-level `graphql-input` error. `updateCartItems` processes items in order: quantity 0 removes a line, unknown or already removed IDs are ignored when removing, and a nonzero quantity for an unknown ID stops with `COULD_NOT_FIND_CART_ITEM`. Any error rolls back the whole update, but an over-cap response echoes the requested quantities. The in-memory backend follows the same rules, and `cart-model.test.mjs` checks it.
 
-## Known sign-in gap (`todo`, model-based)
+A Commerce quirk, not a drop-in gap: one add of 3 × A and 3 × B to an empty cart is accepted, because each line is checked separately. After that, even lowering a quantity is rejected, and only removals work.
 
-When `authenticated` fires, the storefront switches to the customer token at once, but the cart drop-in needs several round trips before it knows the customer cart. A cart change in that window targets the guest cart with the customer token. Commerce rejects it, `handleFetchError` resets the cart, and the change resolves `null` instead of rejecting. Then `initializeCart` finds no guest cart ID to merge, so the guest items disappear from the shopper's view. A sign-in without concurrent changes merges correctly. Needs a customer account to confirm on the sandbox.
+## Known sign-in gaps (`todo`)
+
+Both reproduced on the sandbox with a throwaway customer. A sign-in without concurrent work merges correctly.
+
+- **Cart change during sign-in.** When `authenticated` fires, the storefront switches to the customer token at once, but the cart drop-in needs several round trips before it knows the customer cart. A cart change in that window targets the guest cart with the customer token. Commerce rejects it, `handleFetchError` resets the cart, and the change resolves `null` instead of rejecting. `initializeCart` then finds no guest cart ID to merge. On the sandbox it's worse than in the model: the drop-in tries `createGuestCart`, which Commerce rejects for a signed-in customer, and ignores the error. The cart stays empty and every later add throws `Cannot read properties of null (reading 'cart')` until reload. The guest items stay in the unmerged guest cart.
+- **Sign-in during cart initialization.** If the shopper signs in while the page-load `initializeCart` is still reading the guest cart, the sign-in's `initializeCart` returns early because `state.initializing` is set. The cart keeps showing the guest cart, nothing is merged, and later adds resolve `null` because the customer token can't change the guest cart.
 
 ## Known checkout-page gap (`todo`)
 

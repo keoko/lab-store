@@ -32,12 +32,15 @@ export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
 const money = (value) => ({ currency: 'USD', value });
 const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 
-// An in-memory Commerce that follows sandbox behavior:
+// An in-memory Commerce that follows sandbox behavior, checked by cart-model.test.mjs:
+// - a line may not make the cart exceed `maxQuantity`: the cart's total before the request,
+//   minus the line's old quantity, plus its new quantity. The check uses the stored cart, so
+//   one add may take a cart past the limit, after which lines can only be removed;
 // - addProductsToCart saves each known SKU and reports unknown ones in `user_errors`, but
-//   fails as a whole, with a top-level error, if the cart's total before the request plus
-//   any SKU's requested quantity exceeds `maxQuantity`;
-// - updateCartItems saves nothing if any item fails or the new total exceeds `maxQuantity`,
-//   yet its response cart shows the requested quantities up to the failing item;
+//   fails as a whole, with a top-level error, if a line breaks the limit;
+// - updateCartItems applies items in order. Removing an unknown or already removed line is
+//   ignored; changing an unknown one stops with an error. It saves nothing if any item fails
+//   or breaks the limit, yet its response cart shows the requested quantities;
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
 //   the guest cart, as Commerce's GetCartForUser and mergeCarts do.
@@ -48,7 +51,8 @@ export function createCartBackend({
   maxQuantity = 3, holdResponses = false, customerLines = [],
 } = {}) {
   let nextUid = 1;
-  const newUid = () => `uid-${nextUid++}`; // eslint-disable-line no-plusplus
+  // Commerce uids are base64 item IDs.
+  const newUid = () => btoa(String(nextUid++)); // eslint-disable-line no-plusplus
   const carts = new Map([
     ['cart-1', { lines: [], active: true, customer: false }],
     ['customer-cart', {
@@ -149,7 +153,8 @@ export function createCartBackend({
       cartItems.forEach(({ sku, quantity }) => {
         requested[sku] = (requested[sku] ?? 0) + quantity;
       });
-      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)) {
+      if (Object.entries(requested)
+        .some(([sku, quantity]) => fixture.items[sku] && before + quantity > maxQuantity)) {
         return failure('addProductsToCart', tooMany.message, 'graphql-input');
       }
       const userErrors = [];
@@ -173,19 +178,29 @@ export function createCartBackend({
     UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartId, cartItems }) => {
       const { cart, error: accessError } = cartForUser(cartId, 'updateCartItems');
       if (accessError) return accessError;
+      const before = total(cart.lines);
       const requested = structuredClone(cart.lines);
+      const removed = new Set();
       let error = null;
+      let overLimit = false;
       cartItems.every(({ cart_item_uid: uid, quantity }) => {
+        if (removed.has(uid)) return true;
         const index = requested.findIndex((line) => line.uid === uid);
-        if (index < 0) error = { code: 'COULD_NOT_FIND_CART_ITEM', message: `Could not find cart item with id: ${uid}.` };
-        else if (quantity === 0) requested.splice(index, 1);
-        else {
-          const others = total(requested) - requested[index].quantity;
-          if (others + quantity > maxQuantity) error = tooMany;
-          requested[index].quantity = quantity;
+        if (quantity === 0) {
+          if (index >= 0) requested.splice(index, 1);
+          removed.add(uid);
+          return true;
         }
-        return !error;
+        if (index < 0) {
+          error = { code: 'COULD_NOT_FIND_CART_ITEM', message: `Could not find cart item with id: ${atob(uid)}.` };
+          return false;
+        }
+        const old = cart.lines.find((line) => line.uid === uid).quantity;
+        if (before - old + quantity > maxQuantity) overLimit = true;
+        requested[index].quantity = quantity;
+        return true;
       });
+      if (!error && overLimit) error = tooMany;
       if (!error) cart.lines = requested;
       return {
         data: {

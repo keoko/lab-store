@@ -1,0 +1,21 @@
+name: Drop-in canary
+# Runs the Hegel property tests against the latest cart and checkout drop-ins. A known gap
+# that a new release fixes shows up as a "Known gap now passes" warning; a new failure fails
+# the run.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  hegel:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - run: npm ci
+    - run: npm install --no-save @dropins/storefront-cart@latest @dropins/storefront-checkout@latest
+    - run: npm ls @dropins/storefront-cart @dropins/storefront-checkout
+    - run: npm run test:hegel

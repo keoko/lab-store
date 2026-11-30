@@ -10,9 +10,11 @@ const STORE_HEADERS = {
 
 export const sandboxEnabled = process.env.HEGEL_SANDBOX === '1';
 
-export async function gql(query, variables = {}) {
+export async function gql(query, variables = {}, { token } = {}) {
   const response = await fetch(SANDBOX_ENDPOINT, {
-    method: 'POST', headers: STORE_HEADERS, body: JSON.stringify({ query, variables }),
+    method: 'POST',
+    headers: { ...STORE_HEADERS, ...(token && { Authorization: `Bearer ${token}` }) },
+    body: JSON.stringify({ query, variables }),
   });
   return response.json();
 }
@@ -38,6 +40,29 @@ export async function storedCart(cartId) {
   return data.cart;
 }
 
+// A throwaway customer for sign-in tests; `remove` deletes the account again.
+export async function createCustomer() {
+  const email = `hegel-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+  const password = `Hegel-${crypto.randomUUID()}`;
+  const created = await gql(`mutation ($input: CustomerCreateInput!) {
+    createCustomerV2(input: $input) { customer { email } } }`, {
+    input: {
+      email, password, firstname: 'Hegel', lastname: 'Test',
+    },
+  });
+  if (created.errors) throw new Error(created.errors.map(({ message }) => message).join('; '));
+  const { data } = await gql(`mutation ($email: String!, $password: String!) {
+    generateCustomerToken(email: $email, password: $password) { token } }`, { email, password });
+  const { token } = data.generateCustomerToken;
+  return {
+    email,
+    token,
+    cart: async () => (await gql(`{ customerCart { id total_quantity
+      itemsV2 { items { quantity product { sku } } } } }`, {}, { token })).data.customerCart,
+    remove: () => gql('mutation { deleteCustomer }', {}, { token }),
+  };
+}
+
 // The stored cart in the shape cartFromModel gives for a drop-in cart.
 export const cartFromSandbox = (cart) => {
   const lines = Object.fromEntries(cart.itemsV2.items
@@ -55,21 +80,30 @@ export function sandboxFetch({ holdResponses = false, hold = isMutation } = {}) 
   let chain = Promise.resolve();
   const transport = {
     hold: holdResponses ? hold : () => false,
+    // The customer token the storefront sends once signed in.
+    token: null,
     requests: [],
     held: [],
     inFlight: [],
   };
-  transport.fetch = (_url, init) => {
-    const { query, variables } = JSON.parse(init.body);
+  transport.fetch = (url, init = {}) => {
+    // Cacheable queries, such as the store config, are sent with GET.
+    const { search } = new URL(url);
+    const { query, variables } = init.body
+      ? JSON.parse(init.body)
+      : { query: new URLSearchParams(search).get('query') };
     const operation = query.match(/(?:mutation|query)\s+(\w+)/)?.[1] ?? 'anonymous';
     const request = { operation, variables, errors: [] };
     transport.requests.push(request);
     const sent = chain.then(async () => {
-      const response = await fetch(SANDBOX_ENDPOINT, {
-        method: 'POST',
-        headers: { ...STORE_HEADERS, ...Object.fromEntries(new Headers(init.headers ?? {})) },
-        body: init.body,
-      });
+      const headers = {
+        ...STORE_HEADERS,
+        ...Object.fromEntries(new Headers(init.headers ?? {})),
+        ...(transport.token && { authorization: `Bearer ${transport.token}` }),
+      };
+      const response = init.body
+        ? await fetch(SANDBOX_ENDPOINT, { method: 'POST', headers, body: init.body })
+        : await fetch(`${SANDBOX_ENDPOINT}${search}`, { method: 'GET', headers });
       const text = await response.text();
       const body = JSON.parse(text);
       const userErrors = Object.values(body.data ?? {})
