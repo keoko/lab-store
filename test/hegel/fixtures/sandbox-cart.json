@@ -1,0 +1,287 @@
+{
+  "cart": {
+    "id": "cart-1",
+    "has_available_free_gifts": false,
+    "total_quantity": 3,
+    "is_virtual": false,
+    "applied_gift_cards": [],
+    "gift_receipt_included": false,
+    "printed_card_included": false,
+    "gift_message": null,
+    "gift_wrapping": null,
+    "available_gift_wrappings": [],
+    "prices": {
+      "gift_options": {
+        "gift_wrapping_for_items": {
+          "currency": "USD",
+          "value": 0
+        },
+        "gift_wrapping_for_items_incl_tax": {
+          "currency": "USD",
+          "value": null
+        },
+        "gift_wrapping_for_order": {
+          "currency": "USD",
+          "value": 0
+        },
+        "gift_wrapping_for_order_incl_tax": {
+          "currency": "USD",
+          "value": null
+        },
+        "printed_card": {
+          "currency": "USD",
+          "value": 0
+        },
+        "printed_card_incl_tax": {
+          "currency": "USD",
+          "value": null
+        }
+      },
+      "subtotal_with_discount_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "subtotal_including_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "subtotal_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "grand_total": {
+        "currency": "USD",
+        "value": 46
+      },
+      "grand_total_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "applied_taxes": [],
+      "discounts": null
+    },
+    "applied_coupons": null,
+    "itemsV2": {
+      "items": []
+    },
+    "shipping_addresses": []
+  },
+  "items": {
+    "ADB174": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 2,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 18,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 36,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 36,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 18,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Recycled performance hat",
+        "sku": "ADB174",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb174.jpg?store=default&image-type=thumbnail",
+          "label": "Recycled performance hat"
+        },
+        "url_key": "recycled-performance-hat",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "apparel",
+            "url_key": "apparel",
+            "name": "Apparel"
+          },
+          {
+            "url_path": "apparel/hats",
+            "url_key": "hats",
+            "name": "Hats"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "ADB150": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Youth tee",
+        "sku": "ADB150",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb150.jpg?store=default&image-type=thumbnail",
+          "label": "Youth tee"
+        },
+        "url_key": "youth-tee",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    }
+  }
+}
