@@ -236,9 +236,18 @@ pre-selected payment 5.6 s after the address in one live run.
 A five-minute live `--customer new` campaign ran 7 runs (0, 1 and 2 addresses
 seeded); all 7 reached checkout, with 166 mutations (including "new address" and
 save-in-address-book toggles), and found no violations. Earlier campaigns also
-switched between saved addresses without violations. The
-virtual-cart half is unverified: SKU `virtual` on the sandbox is a simple product
-(`is_virtual: false`). Create a real virtual product and run with its `--sku`.
+switched between saved addresses without violations.
+
+Virtual carts were verified with `--sku virtual1` (`is_virtual: true`). Checkout
+shows only contact details, payment methods and a billing form: no shipping form,
+shipping methods or "same as shipping" checkbox, and no shipping line in the
+summary. A five-minute `--customer new --sku virtual1` campaign (7 runs, seeds of
+0, 1 and 2 addresses, 102 mutations) was clean. The guest `--sku virtual1`
+campaign (7 runs, 229 mutations) failed only `backendErrorsAreShown`: billing
+saves rejected by the server are not shown (see Observed findings).
+
+Run live campaigns one at a time: they share one browser. Output directories are
+suffixed with the process id so concurrent runs cannot share a directory.
 
 Each first violation in `summary.json` includes the last five field edits
 (`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
@@ -327,6 +336,10 @@ Reproduction against a live backend is best-effort, not deterministic.
 - Whitespace-only city or street are likewise rejected (`"city" is required`,
   `"street" is required`) with no error shown (live campaign; not yet
   confirmed manually).
+- On a virtual cart the billing form behaves the same way: `setBillingAddressOnCart`
+  rejects phone `abc`, a whitespace-only city, or a 128-character city
+  ("Invalid City. Please use letters, numbers, spaces…") and nothing is shown
+  (live campaign; all three confirmed manually).
 - An email with a 65-character local part is rejected by the server; the field
   shows the generic "We were unable to save your changes. Please try again later."
 - Once in a 30-minute campaign, the checkout form did not render for about

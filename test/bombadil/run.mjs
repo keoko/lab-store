@@ -21,9 +21,11 @@ async function run() {
     );
   }
 
-  const name = new Date().toISOString().replace(/[:.]/g, '-');
+  // The process id keeps concurrent runs started in the same millisecond apart.
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const directory = new URL(`.bombadil/${name}/`, root);
-  await mkdir(directory, { recursive: true });
+  await mkdir(new URL('.bombadil/', root), { recursive: true });
+  await mkdir(directory);
   const trace = fileURLToPath(new URL('trace.bin', directory));
   const spec = fileURLToPath(new URL(
     selectSpecification(options),
