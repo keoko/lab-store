@@ -33,3 +33,30 @@ export function cartAmountsAreValid(cart) {
     && Number.isFinite(amount.value) && amount.value >= 0
     && typeof amount.currency === 'string' && amount.currency.length === 3);
 }
+
+// Comparable address fields; company is excluded because Commerce returns null or "".
+export function addressKey(address) {
+  if (!address || typeof address !== 'object' || !('firstname' in address)) return null;
+  const street = Array.isArray(address.street) ? address.street.join('\n') : address.street;
+  return JSON.stringify([address.firstname, address.lastname, street, address.city,
+    address.postcode, address.region?.code ?? null, address.country?.code ?? null,
+    address.telephone ?? null].map((value) => (value == null ? null : String(value))));
+}
+
+// Full billing and shipping addresses from a cart in a GraphQL body. Partial carts (the
+// guest cart query returns only country, region and postcode) yield null.
+export function serverAddresses(body) {
+  const stack = [body?.data];
+  while (stack.length) {
+    const node = stack.pop();
+    if (node && typeof node === 'object') {
+      if ('billing_address' in node && 'shipping_addresses' in node) {
+        const billing = addressKey(node.billing_address);
+        const shipping = addressKey(node.shipping_addresses?.[0]);
+        return billing && shipping ? { billing, shipping } : null;
+      }
+      stack.push(...Object.values(node));
+    }
+  }
+  return null;
+}

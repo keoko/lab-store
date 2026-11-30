@@ -1,4 +1,5 @@
 import { extract } from '@antithesishq/bombadil/browser';
+import { serverAddresses } from './checkout-fuzz-policy.mjs';
 
 export const checkoutState = extract(({ document, window }) => {
   let quantity = 0;
@@ -37,14 +38,15 @@ export const feedbackSelector = '.dropin-field__hint--error, .dropin-alert-banne
 
 function operationName(args) {
   const body = typeof args[1]?.body === 'string' ? args[1].body : '';
-  const url = String(args[0]?.url || args[0]);
-  let source = body;
+  let source = body || String(args[0]?.url || args[0]);
   try {
-    source ||= decodeURIComponent(url);
+    source = decodeURIComponent(source.replace(/\+/g, ' '));
   } catch {
-    source ||= url;
+    // Keep the raw source.
   }
-  return source.match(/\b(mutation|query)\s+(\w+)/)?.[2] || 'unknown';
+  return source.match(/"?operationName"?[=:]\s*"?(\w+)/)?.[1]
+    || source.match(/\b(?:mutation|query)\s+(\w+)/)?.[1]
+    || source.match(/\{\s*(\w+)/)?.[1] || 'unknown';
 }
 
 // Installed on the first snapshot of each page, so earlier requests are not observed.
@@ -58,13 +60,20 @@ export function backendProbe(window) {
     inFlight: 0,
     failed: [],
     backendErrors: [],
+    lastAddressErrorAt: -1,
+    addresses: null,
     visibleFeedback: [],
     feedbackAppearedAt: [],
   };
   window.bombadilFetchProbe = probe;
   const record = (at, operation, messages) => {
+    if (/address/i.test(operation)) probe.lastAddressErrorAt = Math.max(probe.lastAddressErrorAt, at);
     probe.backendErrors.push({
-      at, operation, messages, shown: probe.feedbackAppearedAt.some((time) => time >= at),
+      at,
+      operation,
+      messages,
+      shown: probe.feedbackAppearedAt.some((time) => time >= at),
+      superseded: false,
     });
     if (probe.backendErrors.length > 20) probe.backendErrors.shift();
   };
@@ -79,8 +88,21 @@ export function backendProbe(window) {
       if (graphql && !response.ok) record(at, operationName(args), [`HTTP ${response.status}`]);
       if (graphql && response.ok) {
         response.clone().json().then((body) => {
-          if (!Array.isArray(body?.errors) || !body.errors.length) return;
-          record(at, operationName(args), body.errors
+          const addresses = serverAddresses(body);
+          if (addresses && (!probe.addresses || probe.addresses.at <= at)) {
+            probe.addresses = { at, operation: operationName(args), ...addresses };
+          }
+          const operation = operationName(args);
+          if (!Array.isArray(body?.errors) || !body.errors.length) {
+            // A later accepted save of the same operation supersedes earlier rejections.
+            probe.backendErrors.forEach((error) => {
+              if (error.operation === operation && operation !== 'unknown' && error.at < at) {
+                Object.assign(error, { superseded: true });
+              }
+            });
+            return;
+          }
+          record(at, operation, body.errors
             .map((error) => String(error?.message ?? error).slice(0, 200)));
         }).catch(() => {});
       }

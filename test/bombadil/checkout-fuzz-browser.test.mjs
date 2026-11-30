@@ -14,41 +14,43 @@ const binary = fileURLToPath(new URL('node_modules/.bin/bombadil', root));
 const specification = fileURLToPath(new URL('checkout-fuzz-specification.mjs', import.meta.url));
 const phoneRejection = 'The shipping address contains invalid data: Invalid Phone Number.';
 
-// Serves a page that issues one GraphQL mutation after the probe is installed. The backend
-// rejects it; the page logs the drop-in style console error and optionally renders a hint.
-async function checkBackendFeedback(context, { showHint, staleHint }) {
+// Serves a page that issues one GraphQL mutation after the probe is installed, answers it
+// with `graphql` (an array is served in order, repeating the last), then runs
+// `afterResponse` in the page. Returns the exit code and violations.
+async function runProbeFixture(context, {
+  graphql, markup = '', afterResponse = '', properties,
+}) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
-  const directory = await mkdtemp(`${fileURLToPath(parent)}backend-feedback-`);
+  const directory = await mkdtemp(`${fileURLToPath(parent)}probe-fixture-`);
   context.after(() => rm(directory, { recursive: true, force: true }));
   const spec = `${directory}/specification.mjs`;
   const trace = `${directory}/trace.bin`;
-  const hint = '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>';
+  const responses = [graphql].flat();
+  let served = 0;
   const server = createServer((request, response) => {
     if (request.url === '/graphql') {
       response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify({ data: null, errors: [{ message: phoneRejection }] }));
+      response.end(JSON.stringify(responses[Math.min(served, responses.length - 1)]));
+      served += 1;
       return;
     }
     response.setHeader('Content-Type', 'text/html');
-    response.end(`<html><body><div class="dropin-field" id="field">
-      <input id="shipping_telephone" value="abc">${staleHint ? hint : ''}
-    </div><script>
+    response.end(`<html><body>${markup}<script>
       setTimeout(async () => {
         const response = await fetch('/graphql', {
           method: 'POST',
           body: 'mutation setShippingAddressOnCart { x }',
         });
         const body = await response.json();
-        console.error('FetchError: ' + body.errors[0].message);
-        ${showHint ? `document.getElementById('field').insertAdjacentHTML('beforeend', ${JSON.stringify(hint)});` : ''}
+        ${afterResponse}
       }, 1500);
     </script></body></html>`);
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   context.after(() => new Promise((resolve) => { server.close(resolve); }));
   await writeFile(spec, `
-    export { noConsoleErrors, backendErrorsAreShown } from ${JSON.stringify(specification)};
+    export { ${properties.join(', ')} } from ${JSON.stringify(specification)};
     import { actions, registerCustomAction } from '@antithesishq/bombadil/browser';
     const pause = registerCustomAction('testPause', async (_document, window) => {
       await new Promise(resolve => window.setTimeout(resolve, 100));
@@ -57,7 +59,7 @@ async function checkBackendFeedback(context, { showHint, staleHint }) {
   `);
   const result = await new Promise((resolve) => {
     const child = spawn(binary, [
-      'browser', 'test', '--headless', '--time-limit', '8s', '--output-path', trace,
+      'browser', 'test', '--headless', '--time-limit', '9s', '--output-path', trace,
       `http://127.0.0.1:${server.address().port}/`, spec,
     ]);
     let output = '';
@@ -70,16 +72,98 @@ async function checkBackendFeedback(context, { showHint, staleHint }) {
   });
   assert.equal(inspection.status, 0, inspection.error?.message || inspection.stderr);
   const rows = inspection.stdout.trim().split('\n').map(JSON.parse);
-  const observed = rows.some((row) => row.metadata.snapshots.some((snapshot) => (
-    snapshot.name === 'backend' && snapshot.value.errors.some((error) => (
-      error.operation === 'setShippingAddressOnCart' && error.messages[0] === phoneRejection))
-  )));
-  assert.ok(observed, 'The fixture must observe the backend error.');
   return {
     ...result,
+    backend: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'backend')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
+
+const errorHint = '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>';
+
+async function checkBackendFeedback(context, { showHint, staleHint }) {
+  const result = await runProbeFixture(context, {
+    graphql: { data: null, errors: [{ message: phoneRejection }] },
+    markup: `<div class="dropin-field" id="field"><input id="shipping_telephone" value="abc">
+      ${staleHint ? errorHint : ''}</div>`,
+    afterResponse: `console.error('FetchError: ' + body.errors[0].message);
+      ${showHint ? `document.getElementById('field').insertAdjacentHTML('beforeend', ${JSON.stringify(errorHint)});` : ''}`,
+    properties: ['noConsoleErrors', 'backendErrorsAreShown'],
+  });
+  const observed = result.backend.some((value) => value?.errors.some((error) => (
+    error.operation === 'setShippingAddressOnCart' && error.messages[0] === phoneRejection)));
+  assert.ok(observed, 'The fixture must observe the backend error.');
+  return result;
+}
+
+test('backend error superseded by an accepted save of the same operation passes', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await runProbeFixture(context, {
+    graphql: [{ data: null, errors: [{ message: phoneRejection }] }, { data: { ok: true } }],
+    afterResponse: `await fetch('/graphql', {
+      method: 'POST',
+      body: 'mutation setShippingAddressOnCart { y }',
+    });`,
+    properties: ['backendErrorsAreShown'],
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.ok(result.backend.some((value) => value?.errors.some((error) => error.superseded)));
+});
+
+const fixtureAddress = (city) => ({
+  firstname: 'Test',
+  lastname: 'Guest',
+  street: ['100 Test Street'],
+  city,
+  postcode: '78758',
+  region: { code: 'TX' },
+  country: { code: 'US' },
+  telephone: '2025550100',
+  company: null,
+});
+
+async function checkBillingFollowsShipping(context, { billingCity, checked }) {
+  const result = await runProbeFixture(context, {
+    graphql: {
+      data: {
+        setShippingAddressesOnCart: {
+          cart: {
+            billing_address: { ...fixtureAddress(billingCity), company: '' },
+            shipping_addresses: [fixtureAddress('Austin')],
+          },
+        },
+      },
+    },
+    markup: `<label><input type="checkbox" name="checkout-bill-to-shipping-address__checkbox"
+      ${checked ? 'checked' : ''}> Bill to shipping</label>`,
+    properties: ['billingFollowsShipping'],
+  });
+  assert.ok(result.backend.some((value) => value?.addresses), 'The fixture must observe addresses.');
+  return result;
+}
+
+test('checked bill-to-shipping with a different server billing address fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkBillingFollowsShipping(context, { billingCity: 'Dallas', checked: true });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['billingFollowsShipping']);
+});
+
+test('checked bill-to-shipping with matching server addresses passes, ignoring company', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkBillingFollowsShipping(context, { billingCity: 'Austin', checked: true });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('unchecked bill-to-shipping allows a different billing address', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkBillingFollowsShipping(context, { billingCity: 'Dallas', checked: false });
+  assert.equal(result.code, 0, result.output);
+});
 
 test('backend error without visible feedback fails only the feedback property', {
   timeout: 40000,

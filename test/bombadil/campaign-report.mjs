@@ -63,7 +63,7 @@ export function recordTraceState(report, row) {
   });
   metadata.violations.forEach((violation) => {
     const unshown = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')
-      ?.value?.errors?.filter((error) => !error.shown)
+      ?.value?.errors?.filter((error) => !error.shown && !error.superseded)
       .map((error) => `${error.operation}: ${error.messages.join(' | ')}`) || [];
     const details = violation.name === 'backendErrorsAreShown' && unshown.length
       ? unshown : messages(violation.violation);

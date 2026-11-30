@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, fieldValues, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, fieldValues, serverAddresses, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -57,6 +57,31 @@ test('checkout input corpus contains bounded valid and invalid cases but no subm
   assert.ok(checkoutFieldIds.every((id) => !/password|card|submit|order/.test(id)));
   assert.ok(toggleSelectors.every((selector) => selector.includes('checkbox')));
   assert.ok(checkoutFieldIds.flatMap(fieldValues).every((value) => value.length <= 256));
+});
+
+test('server addresses come only from carts with full billing and shipping addresses', () => {
+  const address = {
+    firstname: 'Test',
+    lastname: 'Guest',
+    street: ['1 St'],
+    city: 'Austin',
+    postcode: '78758',
+    region: { code: 'TX' },
+    country: { code: 'US' },
+    telephone: '1',
+    company: null,
+  };
+  const partial = { data: { cart: { shipping_addresses: [{ postcode: '78758' }], billing_address: null } } };
+  assert.equal(serverAddresses(partial), null);
+  assert.equal(serverAddresses({ data: null, errors: [{ message: 'x' }] }), null);
+  const same = serverAddresses({
+    data: { m: { cart: { billing_address: { ...address, company: '' }, shipping_addresses: [address] } } },
+  });
+  assert.equal(same.billing, same.shipping);
+  const moved = serverAddresses({
+    data: { cart: { billing_address: { ...address, city: 'Dallas' }, shipping_addresses: [address] } },
+  });
+  assert.notEqual(moved.billing, moved.shipping);
 });
 
 test('amount property rejects nonfinite, negative and nonnumeric totals', () => {

@@ -24,6 +24,8 @@ const backend = extract(({ window }) => {
     page: probe.page,
     now: Math.round(window.performance.now()),
     errors: probe.backendErrors.map((error) => ({ ...error, at: Math.round(error.at) })),
+    addresses: probe.addresses,
+    lastAddressErrorAt: probe.lastAddressErrorAt,
   };
 });
 
@@ -66,6 +68,7 @@ const campaignState = extract(({ document, window }) => {
         : [];
     }),
     amountsValid: cartAmountsAreValid(cart),
+    billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
   };
 });
@@ -177,11 +180,26 @@ export const campaignStaysInScope = always(() => (
 export const checkoutAmountsAreValid = always(() => campaignState.current.amountsValid);
 
 // Every backend error must be followed by newly visible error UI before the shopper's next
-// page. Feedback for any field counts, so concurrent unrelated hints can mask a silent error.
+// page, unless a later save of the same operation is accepted first. Feedback for any field
+// counts, so concurrent unrelated hints can mask a silent error.
+const resolved = (error) => error.shown || error.superseded;
 export const backendErrorsAreShown = always(() => {
   const { page, errors } = backend.current;
-  const pending = errors.filter((error) => !error.shown).map((error) => error.at);
+  const pending = errors.filter((error) => !resolved(error)).map((error) => error.at);
   return eventually(() => backend.current.page !== page
     || pending.every((at) => backend.current.errors.some((error) => error.at === at
-      && error.shown))).within(4, 'seconds');
+      && resolved(error)))).within(4, 'seconds');
+});
+
+// While "bill to shipping" is checked, the cart's server billing address must converge on its
+// shipping address, as reported by the latest address mutation. Inconclusive when no full
+// addresses were seen on this page, or when the latest address save was rejected.
+export const billingFollowsShipping = always(() => {
+  const { page } = backend.current;
+  return eventually(() => {
+    const { addresses, lastAddressErrorAt } = backend.current;
+    return backend.current.page !== page || campaignState.current.billToShipping !== true
+      || !addresses || addresses.billing === addresses.shipping
+      || lastAddressErrorAt >= addresses.at;
+  }).within(5, 'seconds');
 });

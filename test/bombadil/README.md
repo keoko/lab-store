@@ -140,7 +140,8 @@ network failure, timestamped on arrival. A 100 ms in-page poller records when er
 UI text *newly* appears: `.dropin-field__hint--error`, `.dropin-alert-banner`,
 `.dropin-in-line-alert`, `[role="alert"]` or `.checkout__server-error`.
 `backendErrorsAreShown` requires new error UI after every backend error within
-four seconds, unless the shopper leaves the page. Error UI already visible before
+four seconds, unless the shopper leaves the page or a later save of the same
+operation succeeds first (the newer value replaced the rejected one). Error UI already visible before
 the error does not count. Feedback anywhere on the page counts, so an unrelated
 hint appearing at the same time can mask a silent error. A clean checkout load
 returned no GraphQL errors (0 of 17 calls), so no backend error is exempt.
@@ -155,6 +156,17 @@ console errors still fail `noConsoleErrors`.
 Violation reports for `backendErrorsAreShown` name the operation and backend
 message of each unshown error, for example
 `setShippingAddressOnCartAndUseAsBilling: "firstname" is required. Enter and try again.`
+
+`billingFollowsShipping` checks that, while "same as shipping" is checked, the
+billing address the server returns equals the shipping address within five
+seconds. The server truth comes from address mutation responses that contain both
+`billing_address` and `shipping_addresses` (the guest cart query returns only a
+partial shipping address and is ignored). Names, street, city, postcode, region,
+country and telephone are compared; company is excluded because the server mixes
+`null` and `""`. The check is inconclusive, and passes, when no full addresses
+have been seen yet or when the latest address save was rejected (that error is
+judged by `backendErrorsAreShown`). In a five-minute live campaign, all 87
+checked states with addresses had matching billing and shipping.
 
 Each first violation in `summary.json` includes the last five field edits
 (`recentInputs`) and a `diagnostics` snapshot: path, ready state, time since page
@@ -192,7 +204,10 @@ temporary cache mismatches pass while persistent mismatches and malformed JSON
 fail. A multi-run checkout fixture also checks real trace input diversity and
 guards against form submissions. Backend-feedback fixtures serve a local GraphQL
 error and check that silence, or only pre-existing error UI, fails only
-`backendErrorsAreShown`, while newly shown feedback passes. These fixtures do not
+`backendErrorsAreShown`, while newly shown feedback, or a later accepted save of the
+same operation, passes. Billing fixtures check that a checked box with a different
+billing address fails only `billingFollowsShipping`, while matching addresses or
+an unchecked box pass. These fixtures do not
 contact Commerce.
 
 ## Known console errors
@@ -230,10 +245,14 @@ Reproduction against a live backend is best-effort, not deterministic.
 
 ### Observed findings (sandbox, not yet fixed)
 
-- Shipping phone `abc` is rejected by the server, but the field shows no error.
+- Shipping phone `abc` is rejected by the server, but the field shows no error
+  (also found by a live campaign).
 - A whitespace-only shipping first name (`" "`) passes client validation and is
   rejected by `setShippingAddressOnCartAndUseAsBilling` with `"firstname" is
   required`, but no error is shown.
+- Whitespace-only city or street are likewise rejected (`"city" is required`,
+  `"street" is required`) with no error shown (live campaign; not yet
+  confirmed manually).
 - An email with a 65-character local part is rejected by the server; the field
   shows the generic "We were unable to save your changes. Please try again later."
 - Once in a 30-minute campaign, the checkout form did not render for about
