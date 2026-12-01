@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 
 // Reproduces the effect-lag counterexample in Payment/BillToShipping.lean against
@@ -115,6 +115,26 @@ async function settle() {
 
 // Tick the box, then save shipping `gapMs` later (0 = same task, as when the
 // shipping form's debounce timer fires right after the click).
+// Captures the shipping form through the billing form, which includes the checkbox.
+async function screenshot(name) {
+  const directory = new URL('.artifacts/browser/', import.meta.url);
+  await mkdir(directory, { recursive: true });
+  const box = await page.evaluate(() => {
+    const top = document.querySelector('.checkout__shipping-form')?.getBoundingClientRect();
+    const bottom = document.querySelector('.checkout__billing-form')?.getBoundingClientRect();
+    const toggle = document.querySelector('.checkout-bill-to-shipping-address')
+      ?.getBoundingClientRect();
+    const start = (top?.bottom ?? toggle.top) - 120 + window.scrollY;
+    return {
+      x: 0,
+      y: Math.max(0, start),
+      width: document.documentElement.clientWidth,
+      height: Math.max(toggle.bottom, bottom?.top ?? 0) + 320 + window.scrollY - start,
+    };
+  });
+  await page.screenshot({ path: new URL(name, directory).pathname, clip: box, fullPage: true });
+}
+
 async function tickThenSave(city, gapMs) {
   await page.evaluate((selector) => {
     const input = document.querySelector(selector);
@@ -168,7 +188,9 @@ try {
   });
   report.initial = await settle();
   report.race = await tickThenSave('Dallas', 0);
+  await screenshot('billing-race.png');
   report.control = await tickThenSave('Houston', 500);
+  await screenshot('billing-control.png');
 } catch (error) {
   report.error = error.message;
   process.exitCode = 1;
