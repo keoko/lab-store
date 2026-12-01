@@ -1,20 +1,40 @@
 import { readFileSync } from 'node:fs';
+import * as gs from '@hegeldev/hegel/generators';
 import { deliverEvents, loadDropin } from './dropin-realm.mjs';
 
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
 export const SKUS = Object.keys(fixture.items);
 
-// A configurable product, modeled on Commerce: the shopper adds the parent SKU with a
-// `selected_options` value UID, and the cart line holds the variant. The ACCS sandbox has no
-// configurable products, so unlike simple products this part of the model is unchecked.
-const COLOR = { uid: btoa('configurable/93'), label: 'Color' };
+// BOMBADIL-TEE, a configurable product on the ACCS sandbox: the shopper adds the parent SKU
+// with one `selected_options` value UID per option, and the cart line holds the variant.
+// Options are in the order Commerce lists them on cart lines; Blue-L is out of stock.
+const SIZE = {
+  uid: 'Y29uZmlndXJhYmxlLzIxOS8yMDk=',
+  label: 'Size',
+  values: [
+    { label: 'S', uid: 'Y29uZmlndXJhYmxlLzIwOS8xMw==' },
+    { label: 'M', uid: 'Y29uZmlndXJhYmxlLzIwOS8xNA==' },
+    { label: 'L', uid: 'Y29uZmlndXJhYmxlLzIwOS8xNQ==' },
+  ],
+};
+const COLOR = {
+  uid: 'Y29uZmlndXJhYmxlLzIxOS85Mw==',
+  label: 'Color',
+  values: [
+    { label: 'Red', uid: 'Y29uZmlndXJhYmxlLzkzLzE2' },
+    { label: 'Blue', uid: 'Y29uZmlndXJhYmxlLzkzLzE3' },
+  ],
+};
 export const CONFIGURABLE = {
-  sku: 'HEGEL-TEE',
-  name: 'Hegel tee',
-  values: ['Red', 'Blue', 'Green'].map((label, index) => ({
-    label, uid: btoa(`configurable/93/${index + 1}`), sku: `HEGEL-TEE-${label.toUpperCase()}`,
-  })),
+  sku: 'BOMBADIL-TEE',
+  options: [SIZE, COLOR],
+  variants: COLOR.values.flatMap((color) => SIZE.values.map((size) => ({
+    sku: `BOMBADIL-TEE-${color.label}-${size.label}`,
+    values: [size, color],
+    selections: [size.uid, color.uid],
+    inStock: !(color.label === 'Blue' && size.label === 'L'),
+  }))),
 };
 // Percent-off coupons that exist on the ACCS sandbox as rules with no conditions;
 // cart-model.test.mjs checks them against Commerce. Labels are the ones the sandbox reports.
@@ -28,9 +48,35 @@ const couponCode = (code) => Object.keys(COUPONS)
 const MAX_COUPONS = 1;
 const cents = (value) => Math.round(value * 100) / 100;
 
-const variantOf = ({ sku, selected_options: options }) => (sku === CONFIGURABLE.sku
-  ? CONFIGURABLE.values.find(({ uid }) => options?.length === 1 && options[0] === uid)
-  : undefined);
+// `selected_options` for an add of CONFIGURABLE: usually one value per option, in any order,
+// but an option may have no value or several (repeats included), or an unknown UID added.
+export const selectedOptions = gs.composite((tc) => {
+  const uids = CONFIGURABLE.options.flatMap((option) => {
+    const count = tc.draw(gs.sampledFrom([1, 1, 1, 1, 0, 2]), `${option.label} count`);
+    return Array.from({ length: count }, (_, index) => tc.draw(gs.sampledFrom(option.values), `${option.label} ${index}`).uid);
+  });
+  if (tc.draw(gs.integers({ minValue: 0, maxValue: 9 }), 'unknown') === 0) uids.push(btoa('configurable/93/99'));
+  return tc.draw(gs.permutations(uids), 'order');
+});
+
+// `selected_options` that Commerce saves: an in-stock variant's values, in any order.
+export const salableOptions = gs.composite((tc) => {
+  const variant = tc.draw(gs.sampledFrom(CONFIGURABLE.variants.filter(({ inStock }) => inStock)), 'variant');
+  return tc.draw(gs.permutations(variant.selections), 'order');
+});
+
+// The variant an add selects. Commerce ignores the order and repeats; an option given several
+// values takes the last one listed (the highest value id). An unknown UID or an option with
+// no value selects nothing.
+const KNOWN_VALUES = new Set(CONFIGURABLE.options
+  .flatMap(({ values }) => values.map(({ uid }) => uid)));
+const variantOf = ({ sku, selected_options: selected = [] }) => {
+  if (sku !== CONFIGURABLE.sku || selected.some((uid) => !KNOWN_VALUES.has(uid))) return undefined;
+  const picked = CONFIGURABLE.options
+    .map(({ values }) => values.filter(({ uid }) => selected.includes(uid)).at(-1)?.uid);
+  return CONFIGURABLE.variants
+    .find(({ selections }) => selections.every((uid, index) => uid === picked[index]));
+};
 
 // Loads the cart drop-in into a fresh realm with its event listeners mounted, as on a page,
 // and publishes the backend's current cart like the initial page load does.
@@ -74,7 +120,8 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
 //   the guest cart, as Commerce's GetCartForUser and mergeCarts do;
 // - a configurable product's variant is chosen by its parent SKU and `selected_options`, and
-//   each variant is its own cart line. An add without a valid option is a `user_errors` entry.
+//   each variant is its own cart line. An add without one value per option, or of an
+//   out-of-stock variant, is a `user_errors` entry.
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
   'APPLY_COUPONS_TO_CART_MUTATION']);
@@ -110,27 +157,20 @@ export function createCartBackend({
 
   const itemJson = ({ sku, variant }) => {
     if (!variant) return structuredClone(fixture.items[sku]);
-    const template = structuredClone(fixture.items.ADB174);
-    return {
-      ...template,
-      __typename: 'ConfigurableCartItem',
-      product: { ...template.product, sku: CONFIGURABLE.sku, name: CONFIGURABLE.name },
-      configurable_options: [{
-        configurable_product_option_uid: COLOR.uid,
-        option_label: COLOR.label,
-        value_label: variant.label,
-        configurable_product_option_value_uid: variant.uid,
-      }],
-      configured_variant: {
-        uid: btoa(variant.sku),
-        sku: variant.sku,
-        only_x_left_in_stock: null,
-        stock_status: 'IN_STOCK',
-        thumbnail: template.product.thumbnail,
-        price_range: template.product.price_range,
-        price_tiers: [],
-      },
-    };
+    const template = structuredClone(fixture.configurableItem);
+    template.configurable_options = variant.values.map((value, index) => ({
+      configurable_product_option_uid: CONFIGURABLE.options[index].uid,
+      option_label: CONFIGURABLE.options[index].label,
+      value_label: value.label,
+      configurable_product_option_value_uid: value.uid,
+    }));
+    const { configured_variant: configured } = template;
+    Object.assign(configured, {
+      uid: btoa(variant.sku),
+      sku: variant.sku,
+      thumbnail: { ...configured.thumbnail, label: `${template.product.name}-${variant.values[1].label}-${variant.values[0].label}` },
+    });
+    return template;
   };
 
   // Each line's discount is rounded half up to cents; the cart's discount is their sum.
@@ -232,8 +272,11 @@ export function createCartBackend({
       if (error) return error;
       const before = total(cart.lines);
       // The line each item lands on: its own SKU, or the variant its options select.
-      const lineSku = (item) => variantOf(item)?.sku
-        ?? (fixture.items[item.sku] ? item.sku : undefined);
+      const lineSku = (item) => {
+        if (item.sku !== CONFIGURABLE.sku) return fixture.items[item.sku] ? item.sku : undefined;
+        const variant = variantOf(item);
+        return variant?.inStock ? variant.sku : undefined;
+      };
       const requested = {};
       cartItems.forEach((item) => {
         const sku = lineSku(item);
@@ -251,9 +294,13 @@ export function createCartBackend({
       cartItems.forEach((item) => {
         const sku = lineSku(item);
         if (!sku) {
-          userErrors.push(item.sku === CONFIGURABLE.sku
-            ? { code: 'UNDEFINED', message: 'You need to choose options for your item.' }
-            : { code: 'PRODUCT_NOT_FOUND', message: `Could not find a product with SKU "${item.sku}"` });
+          if (item.sku !== CONFIGURABLE.sku) {
+            userErrors.push({ code: 'PRODUCT_NOT_FOUND', message: `Could not find a product with SKU "${item.sku}"` });
+          } else if (variantOf(item)) {
+            userErrors.push({ code: 'NOT_SALABLE', message: 'There are no source items with the in stock status' });
+          } else {
+            userErrors.push({ code: 'REQUIRED_PARAMETER_MISSING', message: 'You need to choose options for your item.' });
+          }
           return;
         }
         const line = cart.lines.find((candidate) => candidate.sku === sku);

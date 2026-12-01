@@ -6,9 +6,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
-import { SKUS, createCartBackend } from './cart-harness.mjs';
 import {
-  createGuestCart, gql, sandboxEnabled, storedCart,
+  CONFIGURABLE, SKUS, createCartBackend, selectedOptions,
+} from './cart-harness.mjs';
+import {
+  createGuestCart, gql, lineSku, sandboxEnabled, storedCart,
 } from './sandbox.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
@@ -17,7 +19,10 @@ const settings = {
   suppressHealthCheck: [hegel.HealthCheck.TooSlow],
 };
 
-const CART_FIELDS = `itemsV2 { items { uid quantity product { sku } prices { total_item_discount { value } } } }
+const CART_FIELDS = `itemsV2 { items {
+    uid quantity product { sku } prices { total_item_discount { value } }
+    ... on ConfigurableCartItem { configured_variant { sku } }
+  } }
   applied_coupons { code }
   prices { grand_total { value } discounts { label amount { value } } }`;
 const CART = `cart { ${CART_FIELDS} }`;
@@ -37,13 +42,13 @@ const MUTATIONS = {
   APPLY: ['applyCouponsToCart', APPLY, 'APPLY_COUPONS_TO_CART_MUTATION'],
 };
 
-// What both sides must agree on; uids differ, so lines are keyed by SKU.
+// What both sides must agree on; uids differ, so lines are keyed by SKU, or variant SKU.
 const linesOf = (cart) => Object.fromEntries((cart?.itemsV2?.items ?? [])
-  .map(({ product, quantity }) => [product.sku, quantity]));
+  .map((item) => [lineSku(item), item.quantity]));
 const pricesOf = (cart) => ({
   coupons: cart.applied_coupons?.map(({ code }) => code) ?? null,
   lineDiscounts: Object.fromEntries(cart.itemsV2.items
-    .map(({ product, prices }) => [product.sku, prices.total_item_discount.value])),
+    .map((item) => [lineSku(item), item.prices.total_item_discount.value])),
   discounts: cart.prices.discounts?.map(({ label, amount }) => ({ label, amount: amount.value }))
     ?? null,
   grandTotal: cart.prices.grand_total.value,
@@ -80,7 +85,7 @@ function sides() {
       }
       return body;
     },
-    uidOf: (sku) => sandbox.lines.find(({ product }) => product.sku === sku)?.uid,
+    uidOf: (sku) => sandbox.lines.find((item) => lineSku(item) === sku)?.uid,
     stored: async () => linesOf(await storedCart(sandbox.cartId)),
     storedPrices: async () => pricesOf((await gql(
       `query ($cartId: String!) { cart(cart_id: $cartId) { ${CART_FIELDS} } }`,
@@ -92,10 +97,14 @@ function sides() {
 
 const rules = {
   add: async (tc, state) => {
-    const cartItems = tc.draw(gs.arrays(gs.composite((inner) => ({
-      sku: inner.draw(gs.sampledFrom([...SKUS, 'NOT-A-SKU']), 'sku'),
-      quantity: inner.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity'),
-    })), { minSize: 1, maxSize: 2 }), 'cartItems');
+    const cartItems = tc.draw(gs.arrays(gs.composite((inner) => {
+      const sku = inner.draw(gs.oneOf(gs.sampledFrom([...SKUS, 'NOT-A-SKU']), gs.just(CONFIGURABLE.sku)), 'sku');
+      return {
+        sku,
+        quantity: inner.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity'),
+        ...(sku === CONFIGURABLE.sku && { selected_options: inner.draw(selectedOptions, 'options') }),
+      };
+    }), { minSize: 1, maxSize: 2 }), 'cartItems');
     await state.compare('ADD', () => ({ cartItems }));
   },
   // The sandbox has 10-OFF and HEGEL25; codes match case-insensitively. Clearing coupons
@@ -109,7 +118,10 @@ const rules = {
   },
   update: async (tc, state) => {
     const updates = tc.draw(gs.arrays(gs.composite((inner) => ({
-      sku: inner.draw(gs.sampledFrom([...SKUS, 'NOT-IN-CART']), 'line'),
+      sku: inner.draw(gs.oneOf(
+        gs.sampledFrom([...SKUS, 'NOT-IN-CART']),
+        gs.sampledFrom(CONFIGURABLE.variants.map(({ sku }) => sku)),
+      ), 'line'),
       quantity: inner.draw(gs.integers({ minValue: 0, maxValue: 4 }), 'quantity'),
     })), { minSize: 1, maxSize: 2 }), 'updates');
     // A line missing from the cart gets a uid Commerce doesn't know.

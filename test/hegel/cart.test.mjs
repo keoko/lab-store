@@ -4,7 +4,7 @@ import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
   CONFIGURABLE, COUPONS, SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
-  pricesFromBackend, pricesFromModel,
+  pricesFromBackend, pricesFromModel, salableOptions, selectedOptions,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import { knownGap } from './known-gap.mjs';
@@ -46,14 +46,12 @@ const updatableLines = ({ backend, cart }) => {
   return backend.lines.filter(({ uid }) => known.has(uid));
 };
 
-const optionUIDs = gs.sampledFrom(CONFIGURABLE.values.map(({ uid }) => [uid]));
-
 // Both coupons are checked against the sandbox (cart-model.test.mjs).
 const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
 
 function cartMachine({
   skus, quantities, faults, removalFaults, couponCodes, reorder, settleEachCall, maxQuantity,
-  updatesOverLimit,
+  updatesOverLimit, addOptions = salableOptions,
 }) {
   const positive = quantities.filter((quantity) => quantity > 0);
   // Commerce rejects an update that leaves the cart over the limit, and the drop-in then
@@ -84,7 +82,7 @@ function cartMachine({
         return {
           sku,
           quantity: inner.draw(gs.sampledFrom(positive), 'quantity'),
-          ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(optionUIDs, 'options') }),
+          ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(addOptions, 'options') }),
         };
       }), { minSize: 1, maxSize: 2 }), 'items');
       return run(tc, state, `addProductsToCart(${JSON.stringify(items)})`, () => state.cart.addProductsToCart(items));
@@ -116,7 +114,7 @@ function cartMachine({
       const allowed = withinLimit(state, line, positive);
       if (allowed.length === 0) return undefined;
       const quantity = tc.draw(gs.sampledFrom(allowed), 'quantity');
-      const optionsUIDs = tc.draw(optionUIDs, 'options');
+      const optionsUIDs = tc.draw(selectedOptions, 'options');
       return run(tc, state, `updateProductsFromCart(${uid}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]), [faults, removalFaults]);
     },
     applyCoupons: (tc, state) => {
@@ -143,7 +141,7 @@ function cartMachine({
 async function runCartProperty({
   maxQuantity = ACCEPTING_LIMIT, skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
   removalFaults = ['none'], couponCodes = [], reorder = false, settleEachCall = !reorder, mutate,
-  updatesOverLimit = false, testCases = settings.testCases,
+  updatesOverLimit = false, addOptions, testCases = settings.testCases,
 }) {
   // Requests of concurrent calls can't be told apart, and an option change sends two.
   assert.ok(settleEachCall || !skus.includes(CONFIGURABLE.sku), 'option changes settle one at a time');
@@ -163,6 +161,7 @@ async function runCartProperty({
       settleEachCall,
       maxQuantity,
       updatesOverLimit,
+      addOptions,
     }), state, { stepCount: 15 });
     await settle(state);
     settledCheck(state);
@@ -170,18 +169,9 @@ async function runCartProperty({
 }
 
 // Uses only behavior checked against the sandbox, including its 3-unit limit: adds and
-// coupons over it are rejected and save nothing.
-test('cart publishes the backend cart after adds, updates, coupons, removals and network failures', async () => {
-  await runCartProperty({
-    maxQuantity: 3,
-    quantities: [0, 1, 2, 3],
-    couponCodes: COUPON_CODES,
-    faults: ['none', 'network-before-commit'],
-  });
-});
-
-// Also uses model-only behavior: option changes on a configurable product.
-test('cart publishes the backend cart after option changes on a configurable product (model only)', async () => {
+// coupons over it are rejected and save nothing. The removal of an option change doesn't fail
+// here (see the option-change gap below).
+test('cart publishes the backend cart after adds, updates, option changes, coupons, removals and network failures', async () => {
   await runCartProperty({
     maxQuantity: 3,
     skus: [...SKUS, CONFIGURABLE.sku],
@@ -204,6 +194,13 @@ const PUBLISHED = /^the published cart matches the backend cart$/;
 // rest in `user_errors`, but the drop-in publishes nothing.
 test('known gap (partial add): cart publishes the backend cart after adds with unknown SKUs', async () => {
   await knownGap(() => runCartProperty({ skus: [...SKUS, 'NOT-A-SKU'], testCases: 1000 }), PUBLISHED);
+});
+
+// Commerce also rejects a configurable item whose options pick no in-stock variant.
+test('known gap (partial add): cart publishes the backend cart after adds with unsalable options', async () => {
+  await knownGap(() => runCartProperty({
+    skus: [...SKUS, CONFIGURABLE.sku], addOptions: selectedOptions, testCases: 1000,
+  }), PUBLISHED);
 });
 
 // Confirmed against the sandbox: Commerce rolls back an update over the cart limit while
@@ -260,14 +257,16 @@ test('known gap (option change not atomic): cart publishes the backend cart when
 });
 
 test('known gap (option change not atomic): an option change whose removal fails keeps the cart in sync', () => knownGap(async () => {
-  const [red, blue] = CONFIGURABLE.values;
+  const [red, blue] = CONFIGURABLE.variants;
   const backend = createCartBackend({ maxQuantity: ACCEPTING_LIMIT });
   const cart = await loadCart({ fetch: backend.fetch });
-  await cart.addProductsToCart([{ sku: CONFIGURABLE.sku, quantity: 1, optionsUIDs: [red.uid] }]);
+  await cart.addProductsToCart([
+    { sku: CONFIGURABLE.sku, quantity: 1, optionsUIDs: red.selections },
+  ]);
   await deliverEvents();
   const [{ uid }] = cart.persistedCart().items;
   backend.faults.push('none', 'network-before-commit');
-  const change = { uid, quantity: 1, optionsUIDs: [blue.uid] };
+  const change = { uid, quantity: 1, optionsUIDs: blue.selections };
   await assert.rejects(cart.updateProductsFromCart([change]));
   await deliverEvents();
   assert.deepEqual(cartFromBackend(backend).lines, { [red.sku]: 1, [blue.sku]: 1 }, 'Commerce keeps both variants');

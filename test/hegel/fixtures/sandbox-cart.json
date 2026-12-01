@@ -550,5 +550,157 @@
     },
     "cart_gift_wrapping": "1",
     "cart_printed_card": "1"
+  },
+  "configurableItem": {
+    "__typename": "ConfigurableCartItem",
+    "uid": "template",
+    "quantity": 1,
+    "is_salable": true,
+    "is_available": true,
+    "not_available_message": null,
+    "errors": null,
+    "is_free_gift": false,
+    "prices": {
+      "price": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "discounts": null,
+      "total_item_discount": {
+        "value": 0,
+        "currency": "USD"
+      },
+      "row_total": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "row_total_including_tax": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "price_including_tax": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "fixed_product_taxes": [],
+      "original_item_price": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "original_row_total": {
+        "value": 20,
+        "currency": "USD"
+      }
+    },
+    "product": {
+      "name": "Bombadil Test Tee",
+      "sku": "BOMBADIL-TEE",
+      "price_tiers": [],
+      "quantity": null,
+      "gift_message_available": false,
+      "gift_wrapping_available": true,
+      "gift_wrapping_price": null,
+      "thumbnail": {
+        "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1795192898/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg",
+        "label": "Bombadil Test Tee"
+      },
+      "url_key": "bombadil-test-tee",
+      "canonical_url": null,
+      "categories": [],
+      "custom_attributesV2": {
+        "items": []
+      },
+      "only_x_left_in_stock": null,
+      "stock_status": "IN_STOCK",
+      "price_range": {
+        "minimum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        },
+        "maximum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        }
+      }
+    },
+    "available_gift_wrapping": [],
+    "gift_message": null,
+    "gift_wrapping": null,
+    "configurable_options": [
+      {
+        "configurable_product_option_uid": "Y29uZmlndXJhYmxlLzIxOS8yMDk=",
+        "option_label": "Size",
+        "value_label": "M",
+        "configurable_product_option_value_uid": "Y29uZmlndXJhYmxlLzIwOS8xNA=="
+      },
+      {
+        "configurable_product_option_uid": "Y29uZmlndXJhYmxlLzIxOS85Mw==",
+        "option_label": "Color",
+        "value_label": "Red",
+        "configurable_product_option_value_uid": "Y29uZmlndXJhYmxlLzkzLzE2"
+      }
+    ],
+    "configured_variant": {
+      "uid": "MjE1",
+      "sku": "BOMBADIL-TEE-Red-M",
+      "only_x_left_in_stock": null,
+      "stock_status": "IN_STOCK",
+      "thumbnail": {
+        "label": "Bombadil Test Tee-Red-M",
+        "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1795192898/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg"
+      },
+      "price_range": {
+        "minimum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        },
+        "maximum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        }
+      },
+      "price_tiers": []
+    },
+    "customizable_options": []
   }
 }

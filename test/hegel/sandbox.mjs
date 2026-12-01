@@ -28,7 +28,10 @@ export async function createGuestCart() {
 export async function storedCart(cartId) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
     total_quantity
-    itemsV2 { items { uid quantity product { sku } prices { row_total { value } } } }
+    itemsV2 { items {
+      uid quantity product { sku } prices { row_total { value } }
+      ... on ConfigurableCartItem { configured_variant { sku } }
+    } }
     prices { subtotal_excluding_tax { value } grand_total { value } }
     shipping_addresses {
       firstname street city country { code }
@@ -64,9 +67,12 @@ export async function createCustomer() {
 }
 
 // The stored cart in the shape cartFromModel gives for a drop-in cart.
+// Lines are keyed by SKU, or by variant SKU for configurable products.
+export const lineSku = ({ product, configured_variant: variant }) => variant?.sku ?? product.sku;
+
 export const cartFromSandbox = (cart) => {
   const lines = Object.fromEntries(cart.itemsV2.items
-    .map(({ product, quantity }) => [product.sku, quantity]));
+    .map((item) => [lineSku(item), item.quantity]));
   const totalQuantity = Object.values(lines).reduce((sum, quantity) => sum + quantity, 0);
   return { lines, totalQuantity };
 };

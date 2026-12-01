@@ -5,11 +5,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
-import { SKUS, cartFromModel, loadCart } from './cart-harness.mjs';
+import {
+  CONFIGURABLE, SKUS, cartFromModel, loadCart, salableOptions, selectedOptions,
+} from './cart-harness.mjs';
 import { track } from './calls.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import {
-  cartFromSandbox, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
+  cartFromSandbox, createGuestCart, lineSku, sandboxEnabled, sandboxFetch, storedCart,
 } from './sandbox.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
@@ -27,7 +29,7 @@ const pricesFromModel = (cart) => ({
 });
 const pricesFromSandbox = (cart) => ({
   rows: Object.fromEntries(cart.itemsV2.items
-    .map(({ product, prices }) => [product.sku, prices.row_total.value])),
+    .map((item) => [lineSku(item), item.prices.row_total.value])),
   subtotal: cart.prices.subtotal_excluding_tax.value,
   grandTotal: cart.prices.grand_total.value,
 });
@@ -35,10 +37,18 @@ const pricesFromSandbox = (cart) => ({
 const mutations = (transport) => transport.requests
   .filter(({ operation }) => operation.endsWith('MUTATION'));
 
+// Calls settle one at a time, except with `reorder`, where each call sends one mutation.
 async function settledCheck({ transport, cart, calls }) {
-  assert.equal(mutations(transport).length, calls.length, 'every cart change reaches Commerce once');
-  calls.forEach(({ outcome, label }, index) => {
-    const failed = mutations(transport)[index].errors.length > 0;
+  const sent = mutations(transport);
+  if (calls.every(({ requests }) => requests)) {
+    assert.deepEqual(calls.flatMap(({ requests }) => requests), sent, 'calls send only their own mutations');
+  } else {
+    assert.equal(sent.length, calls.length, 'every cart change reaches Commerce once');
+    calls.forEach((call, index) => { call.requests = [sent[index]]; });
+  }
+  calls.forEach(({ outcome, label, requests }) => {
+    assert.ok(requests.length > 0, `${label} reaches Commerce`);
+    const failed = requests.some(({ errors }) => errors.length > 0);
     assert.equal(outcome.status === 'rejected', failed, `${label} reports ${outcome.status}, Commerce ${failed ? 'failed' : 'succeeded'}`);
   });
   const stored = await storedCart(transport.cartId);
@@ -64,18 +74,27 @@ async function settle(state) {
 }
 
 function machine({
-  skus, addQuantities, updateQuantities, reorder,
+  skus, addQuantities, updateQuantities, reorder, addOptions,
 }) {
   const run = async (state, label, call) => {
-    state.pending.push(track(state.calls, label, call()).settled);
-    if (!reorder) await settle(state);
+    const first = mutations(state.transport).length;
+    const { entry, settled } = track(state.calls, label, call());
+    state.pending.push(settled);
+    if (!reorder) {
+      await settle(state);
+      entry.requests = mutations(state.transport).slice(first);
+    }
   };
   const rules = {
     add: (tc, state) => {
-      const items = tc.draw(gs.arrays(gs.composite((inner) => ({
-        sku: inner.draw(gs.sampledFrom(skus), 'sku'),
-        quantity: inner.draw(gs.sampledFrom(addQuantities), 'quantity'),
-      })), { minSize: 1, maxSize: 2 }), 'items');
+      const items = tc.draw(gs.arrays(gs.composite((inner) => {
+        const sku = inner.draw(gs.sampledFrom(skus), 'sku');
+        return {
+          sku,
+          quantity: inner.draw(gs.sampledFrom(addQuantities), 'quantity'),
+          ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(addOptions, 'options') }),
+        };
+      }), { minSize: 1, maxSize: 2 }), 'items');
       return run(state, `addProductsToCart(${JSON.stringify(items)})`, () => state.cart.addProductsToCart(items));
     },
     updateQuantity: (tc, state) => {
@@ -84,6 +103,16 @@ function machine({
       const { uid, sku } = tc.draw(gs.sampledFrom(lines), 'line');
       const quantity = tc.draw(gs.sampledFrom(updateQuantities), 'quantity');
       return run(state, `updateProductsFromCart(${sku}→${quantity})`, () => state.cart.updateProductsFromCart([{ uid, quantity }]));
+    },
+    // The drop-in adds the newly chosen variant, then removes the old line.
+    changeOptions: (tc, state) => {
+      const lines = (state.cart.persistedCart()?.items ?? [])
+        .filter(({ topLevelSku }) => topLevelSku === CONFIGURABLE.sku);
+      if (reorder || lines.length === 0) return undefined;
+      const { uid, sku } = tc.draw(gs.sampledFrom(lines), 'line');
+      const quantity = tc.draw(gs.sampledFrom([1, 2]), 'quantity');
+      const optionsUIDs = tc.draw(selectedOptions, 'options');
+      return run(state, `updateProductsFromCart(${sku}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]));
     },
     settle: async (_tc, state) => {
       await settle(state);
@@ -102,7 +131,8 @@ function machine({
 }
 
 async function runSandboxProperty({
-  skus = SKUS, addQuantities = [1, 2], updateQuantities = [0, 1], reorder = false,
+  skus = [...SKUS, CONFIGURABLE.sku], addQuantities = [1, 2], updateQuantities = [0, 1],
+  reorder = false, addOptions = salableOptions,
 }) {
   await hegel.testAsync(async (tc) => {
     const transport = sandboxFetch({ holdResponses: reorder });
@@ -112,7 +142,7 @@ async function runSandboxProperty({
       transport, cart, calls: [], pending: [],
     };
     await hegel.stateful.runAsync(tc, machine({
-      skus, addQuantities, updateQuantities, reorder,
+      skus, addQuantities, updateQuantities, reorder, addOptions,
     }), state, { stepCount: 6 });
     await settle(state);
     await settledCheck(state);
@@ -121,7 +151,7 @@ async function runSandboxProperty({
 
 // Adds may exceed the cart limit, which Commerce rejects as a whole; updates only remove
 // lines or set them to one, which Commerce always accepts.
-test('sandbox: cart and prices match Commerce after adds, removals and rejected adds', { skip }, async () => {
+test('sandbox: cart and prices match Commerce after adds, option changes, removals and rejected adds', { skip }, async () => {
   await runSandboxProperty({});
 });
 
