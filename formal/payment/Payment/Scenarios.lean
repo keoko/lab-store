@@ -11,7 +11,15 @@ namespace Payment
 #guard (run [.submit, .paymentOK 1, .placeOrder, .placeOrder]).orderRequests == 1
 #guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1, .placeOrder]).orderRequests == 1
 #guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1,
-  .reconcileOrderNoEffect 1, .placeOrder]).orderRequests == 2
+  .reconcileOrderNoEffect 1, .placeOrder]).orderRequests == 1
+#guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1,
+  .reconcileOrderNoEffect 1, .paymentValid 1, .placeOrder]).orderRequests == 2
+#guard (run [.submit, .paymentOK 1, .placeOrder, .orderNoEffect 1,
+  .paymentVoided 1, .submit]).paymentRequests == 2
+#guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1,
+  .orderCartInactive 1, .placeOrder]).orderRequests == 1
+#guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1,
+  .orderCartInactive 1]).phase == .confirmed
 #guard (run [.submit, .paymentOK 1, .placeOrder, .orderTimeout 1,
   .reconcileOrderOK 1, .submit, .placeOrder]).phase == .confirmed
 
@@ -24,6 +32,19 @@ private def unsafeStep (s : State) (event : Event) : State :=
 example :
     let s := [Event.submit, .paymentTimeout 1, .submit].foldl unsafeStep initial
     s.paymentRequests > s.paymentNoEffects + 1 := by
+  decide
+
+-- Treating CART_NOT_ACTIVE as no-effect would permit an order request for a cart that
+-- already has an order.
+private def cartInactiveAsNoEffect (s : State) (event : Event) : State :=
+  match event with
+  | .orderCartInactive request => step s (.orderNoEffect request)
+  | _ => step s event
+
+example :
+    let s := [Event.submit, .paymentOK 1, .placeOrder, .orderCartInactive 1,
+      .paymentValid 1, .placeOrder].foldl cartInactiveAsNoEffect initial
+    s.orderRequests = 2 /\ s.phase = .ordering := by
   decide
 
 end Payment

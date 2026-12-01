@@ -1,4 +1,5 @@
 import Payment.Proofs
+import Payment.Cart
 
 #print axioms Payment.all_traces_safe
 #print axioms Payment.at_most_one_unaccounted_payment
@@ -11,3 +12,9 @@ import Payment.Proofs
 #print axioms Payment.stale_payment_success_ignored
 #print axioms Payment.stale_order_success_ignored
 #print axioms Payment.confirmed_is_terminal
+#print axioms Payment.order_retry_requires_payment_lookup
+#print axioms Payment.order_no_effect_does_not_reuse_payment
+#print axioms Payment.cart_inactive_is_not_no_effect
+#print axioms Payment.cart_inactive_never_permits_retry
+#print axioms Payment.Cart.at_most_one_order_per_cart
+#print axioms Payment.Cart.cart_not_active_implies_order

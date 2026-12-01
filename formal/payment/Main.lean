@@ -8,6 +8,7 @@ private def phaseName : Phase -> String
   | .paying => "paying"
   | .paymentUnknown => "payment-unknown"
   | .prepared => "prepared"
+  | .revalidating => "revalidating"
   | .ordering => "ordering"
   | .orderUnknown => "order-unknown"
   | .confirmed => "confirmed"
@@ -17,6 +18,7 @@ private def snapshot (s : State) : Json :=
     ("phase", toJson (phaseName s.phase)),
     ("paymentRequests", toJson s.paymentRequests),
     ("paymentNoEffects", toJson s.paymentNoEffects),
+    ("paymentVoids", toJson s.paymentVoids),
     ("orderRequests", toJson s.orderRequests),
     ("orderNoEffects", toJson s.orderNoEffects),
     ("paymentConfirmed", toJson s.paymentConfirmed)
@@ -34,11 +36,14 @@ private def parseEvent (text : String) : Except String Event := do
     | "payment-timeout" => return .paymentTimeout request
     | "reconcile-payment-ok" => return .reconcilePaymentOK request
     | "reconcile-payment-no-effect" => return .reconcilePaymentNoEffect request
+    | "payment-valid" => return .paymentValid request
+    | "payment-voided" => return .paymentVoided request
     | "order-ok" => return .orderOK request
     | "order-no-effect" => return .orderNoEffect request
     | "order-timeout" => return .orderTimeout request
     | "reconcile-order-ok" => return .reconcileOrderOK request
     | "reconcile-order-no-effect" => return .reconcileOrderNoEffect request
+    | "order-cart-inactive" => return .orderCartInactive request
     | _ => throw s!"Unknown event: {text}"
   | _ => throw s!"Unknown event: {text}"
 

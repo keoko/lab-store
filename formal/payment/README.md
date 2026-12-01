@@ -57,14 +57,18 @@ The model covers **one logical checkout**, with a fixed cart and payment method:
 
 ```text
 ready -> paying -> prepared -> ordering -> confirmed
-           |                       |
-     payment-unknown          order-unknown
+           |          ^  |         |
+     payment-unknown  |  |    order-unknown
+                      |  v         |
+                   revalidating <--+ (order no-effect)
 ```
 
 `submit` and `place-order` emit requests only from `ready` and `prepared`,
 respectively. Request counters also serve as monotonically increasing IDs.
 All result/reconciliation events carry an ID; results for old IDs are ignored.
 Payment preparation success is not a claim that funds were captured or settled.
+In Payment Services, funds move server-side during `placeOrder`, not during
+preparation (see [Provider contract evidence](#provider-contract-evidence)).
 
 The environment supplies:
 
@@ -75,9 +79,15 @@ The environment supplies:
 | `payment-no-effect:N` / `order-no-effect:N` | Definitive failure before any relevant side effect, not a generic exception. |
 | `reconcile-payment-ok:N` / `reconcile-order-ok:N` | Authoritative lookup confirms success while outcome is unknown. |
 | `reconcile-payment-no-effect:N` / `reconcile-order-no-effect:N` | Authoritative lookup guarantees no effect occurred or can still occur for N. |
+| `payment-valid:N` | Authoritative payment-order lookup (`getPaymentOrder`) confirms preparation N is still usable. |
+| `payment-voided:N` | Authoritative lookup shows preparation N expired or was voided and can no longer be used. |
+| `order-cart-inactive:N` | `placeOrder` N returned `CART_NOT_ACTIVE`: an order already exists for the cart. |
 
-Only definitive no-effect evidence permits a new request. An order retry also
-assumes the existing payment preparation remains valid and reusable. These are
+Only definitive no-effect evidence permits a new request. After an order
+no-effect, the existing payment preparation is **not** assumed reusable: the
+checkout enters `revalidating` and needs `payment-valid` (reuse) or
+`payment-voided` (prepare again). `CART_NOT_ACTIVE` is evidence of an existing
+order and confirms the logical checkout; it never counts as no-effect. These are
 **contracts to establish with the SDK/backend/provider**, not guarantees inferred
 from an HTTP status or implemented by this experiment. Consistent, truthful
 reconciliation is assumed; a stale "not found" response is insufficient.
@@ -90,13 +100,30 @@ A recognized event that is not enabled in the current state is a no-op.
 `Payment/Proofs.lean` establishes an inductive invariant for **every finite event
 trace**, not just the generated examples:
 
-- Payment requests never exceed definitive payment no-effects plus one.
+- Payment requests never exceed definitive payment no-effects plus voided
+  preparations plus one.
 - Order requests never exceed definitive order no-effects plus one.
 - An unaccounted order request requires successful payment preparation.
 - Repeated submit/order events are idempotent while processing the same attempt.
 - Unknown payment/order outcomes block resubmission.
 - Stale success IDs cannot complete a newer request.
 - Confirmation is terminal for this logical checkout.
+- After an order no-effect, neither order nor payment can be resubmitted until a
+  payment-order lookup; the preparation is not silently reused.
+- `CART_NOT_ACTIVE` does not increase no-effect accounting and permits no retry.
+
+`Payment/Cart.lean` separately models Magento's server-side `placeOrder` for one
+cart (nonblocking per-cart mutex, active-quote check, order submission, quote
+deactivation) under arbitrary concurrent request IDs. It proves:
+
+- Without a crash that releases the mutex after placement but before
+  deactivation, a cart has at most one order, however often or concurrently
+  `placeOrder` is retried.
+- Under the same condition, an inactive cart implies an order exists, which
+  justifies treating `CART_NOT_ACTIVE` as an existing effect.
+
+A counterexample shows that releasing the mutex after placement without
+deactivating the cart permits a second order.
 
 The accounting inequalities allow a new request after authoritative no-effect
 evidence. They do **not** mean "only one request ever" or independently prove
@@ -105,7 +132,8 @@ safety needs the external contracts above, plus provider/backend guarantees.
 
 `Payment/Scenarios.lean` exercises concrete traces and proves a counterexample
 for a weakened policy: resetting to `ready` on a payment timeout permits another
-unaccounted payment request.
+unaccounted payment request. A second counterexample shows that treating
+`CART_NOT_ACTIVE` as no-effect permits a second order request for the cart.
 
 ## Connection to the implementation
 
@@ -262,6 +290,7 @@ refinement. It identifies concrete obligations at the application/drop-in bounda
 | Result belongs to its request ID | The drop-in uses a shared mutable completion reference; callbacks carry no model request ID. |
 | Unknown outcome blocks retry | Generic SDK rejection supplies no authoritative no-effect/reconciliation result. |
 | Preparation precedes order | Actual callback and drop-in tests enforce waiting, but success is not capture/settlement. |
+| Order retry revalidates payment | The callback repeats `submitCreditCard()` rather than querying `getPaymentOrder` status. |
 
 Preflight validation failure occurs before a modeled payment request. An
 unclassified error after SDK submission must conservatively map to
@@ -270,6 +299,25 @@ even when the JavaScript surface reports an exception rather than a literal
 timeout. Only authoritative evidence can enable the latter event. A
 single-flight guard alone would not solve ambiguous retries across requests,
 reloads, or devices.
+
+## Provider contract evidence
+
+Checked on 2026-12-01 against the configured store's GraphQL schema (read-only
+introspection), the pinned Adobe SDK v0.7.0, and public documentation/source.
+"Source-inferred" means derived from code, not a documented guarantee.
+
+| Model element | Evidence | Status |
+| --- | --- | --- |
+| Where funds move | Adobe's [checkout workflow](https://developer.adobe.com/commerce/webapi/graphql/payment-services-extension/workflows/checkout) creates a payment order, then authorizes with PayPal during `placeOrder`. Repeated preparation creates unprocessed PayPal orders, not charges. | Documented |
+| Client idempotency keys | `CreatePaymentOrderInput` is `cartId, location, methodCode, paymentSource, vaultIntent`; `PlaceOrderInput` is `cart_id`. The SDK sends no `PayPal-Request-Id`. | Schema/SDK verified |
+| One order per cart | [`QuoteManagement::placeOrder`](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/QuoteManagement.php#L442-L465) takes a nonblocking [`CartMutex`](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/CartMutex.php#L43-L60), places the order, then [deactivates the quote](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/QuoteManagement.php#L682-L695). Modeled in `Payment/Cart.lean`. | Source-inferred |
+| `order-cart-inactive` | `PlaceOrderErrorCodes` includes `CART_NOT_ACTIVE`. Assumes the cart is deactivated only by order placement; the SDK also exposes `setCartAsInactive`, which this flow must not call before ordering. | Schema verified; assumption |
+| `reconcile-payment-*`, `payment-valid/voided` | `getPaymentOrder(cartId, id)` returns `id, mp_order_id, status` ([docs](https://developer.adobe.com/commerce/webapi/graphql/payment-services-extension/queries/get-payment-order)). Requires the ID, which a lost `createPaymentOrder` response does not provide. Mapping PayPal statuses to valid/voided is not established. | Partial |
+| `reconcile-order-no-effect` | An active cart is not proof of no order: a request may still be in flight. [`guestOrder`](https://developer.adobe.com/commerce/webapi/graphql/schema/orders/queries/guest-order) needs the order number a lost response withholds; only signed-in shoppers can list orders. | **Gap** |
+| Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout). | Unknown; now modeled as a lookup |
+
+A failure between order placement and quote deactivation, extensions, async
+order placement, or a different placement path can break the per-cart guarantee.
 
 ### Products without Catalog Service
 
@@ -295,9 +343,10 @@ orders or payment orders. The default automated test suite stays fully offline.
 ## Scope boundary
 
 There is no production guard, retry policy, reconciliation endpoint, or
-idempotency-key implementation here. Those should follow only after validating
-the provider contract and investigating valid-card UI reachability and teardown
-semantics further. The regression cases are intentionally characterizations,
+idempotency-key implementation here. The provider contract has been partially
+validated above; a production guard still needs authoritative negative order
+reconciliation for guests, a PayPal status mapping for `payment-valid/voided`,
+and further investigation of valid-card UI reachability and teardown semantics. The regression cases are intentionally characterizations,
 not shipped fixes or proof that these contracts currently hold.
 
 Cart/amount changes, hosted-field validation internals, authentication/3DS,
