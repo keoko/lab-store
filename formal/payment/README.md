@@ -125,6 +125,25 @@ deactivation) under arbitrary concurrent request IDs. It proves:
 A counterexample shows that releasing the mutex after placement without
 deactivating the cart permits a second order.
 
+`Payment/Composed.lean` composes a **retry policy** with that server model: after
+an unknown order outcome, the client may resend `placeOrder` for the same cart and
+payment preparation. Client responses are constrained by server state (`order-ok`
+only for the request that placed the order; `CART_NOT_ACTIVE` only for an inactive
+cart), order no-effect evidence is not used, and crashes are excluded. It proves:
+
+- Any number of retries, interleaved arbitrarily with server processing, places
+  at most one order.
+- A confirmed checkout implies the order exists.
+- Once an order exists, there is exactly one unreleased payment preparation and
+  payment cannot be prepared again.
+- `CART_NOT_ACTIVE` resolves an unknown order outcome to confirmed.
+
+A concrete trace shows a retry rejected by the held mutex, followed by a retry
+answered with `CART_NOT_ACTIVE`. This replaces negative order reconciliation,
+which guests cannot perform, with a server-enforced guard. Each retry may still
+reach Payment Services authorization; whether repeated authorization of the same
+PayPal order is harmless is not modeled.
+
 The accounting inequalities allow a new request after authoritative no-effect
 evidence. They do **not** mean "only one request ever" or independently prove
 "at most one charge." Translating request accounting into financial side-effect
@@ -313,7 +332,7 @@ introspection), the pinned Adobe SDK v0.7.0, and public documentation/source.
 | One order per cart | [`QuoteManagement::placeOrder`](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/QuoteManagement.php#L442-L465) takes a nonblocking [`CartMutex`](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/CartMutex.php#L43-L60), places the order, then [deactivates the quote](https://github.com/magento/magento2/blob/2.4-develop/app/code/Magento/Quote/Model/QuoteManagement.php#L682-L695). Modeled in `Payment/Cart.lean`. | Source-inferred |
 | `order-cart-inactive` | `PlaceOrderErrorCodes` includes `CART_NOT_ACTIVE`. Assumes the cart is deactivated only by order placement; the SDK also exposes `setCartAsInactive`, which this flow must not call before ordering. | Schema verified; assumption |
 | `reconcile-payment-*`, `payment-valid/voided` | `getPaymentOrder(cartId, id)` returns `id, mp_order_id, status` ([docs](https://developer.adobe.com/commerce/webapi/graphql/payment-services-extension/queries/get-payment-order)). Requires the ID, which a lost `createPaymentOrder` response does not provide. Mapping PayPal statuses to valid/voided is not established. | Partial |
-| `reconcile-order-no-effect` | An active cart is not proof of no order: a request may still be in flight. [`guestOrder`](https://developer.adobe.com/commerce/webapi/graphql/schema/orders/queries/guest-order) needs the order number a lost response withholds; only signed-in shoppers can list orders. | **Gap** |
+| `reconcile-order-no-effect` | An active cart is not proof of no order: a request may still be in flight. [`guestOrder`](https://developer.adobe.com/commerce/webapi/graphql/schema/orders/queries/guest-order) needs the order number a lost response withholds; only signed-in shoppers can list orders. Retrying `placeOrder` on the same cart avoids needing it (`Payment/Composed.lean`), under the per-cart mutex assumption. | Gap; bypassed by retry |
 | Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout). | Unknown; now modeled as a lookup |
 
 A failure between order placement and quote deactivation, extensions, async
@@ -344,8 +363,9 @@ orders or payment orders. The default automated test suite stays fully offline.
 
 There is no production guard, retry policy, reconciliation endpoint, or
 idempotency-key implementation here. The provider contract has been partially
-validated above; a production guard still needs authoritative negative order
-reconciliation for guests, a PayPal status mapping for `payment-valid/voided`,
+validated above; a production guard still needs confirmation that retrying
+`placeOrder` cannot double-authorize the same PayPal order, a PayPal status mapping
+for `payment-valid/voided`,
 and further investigation of valid-card UI reachability and teardown semantics. The regression cases are intentionally characterizations,
 not shipped fixes or proof that these contracts currently hold.
 

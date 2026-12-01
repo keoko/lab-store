@@ -1,5 +1,6 @@
 import Payment.Proofs
 import Payment.Cart
+import Payment.Composed
 
 #print axioms Payment.all_traces_safe
 #print axioms Payment.at_most_one_unaccounted_payment
@@ -18,3 +19,7 @@ import Payment.Cart
 #print axioms Payment.cart_inactive_never_permits_retry
 #print axioms Payment.Cart.at_most_one_order_per_cart
 #print axioms Payment.Cart.cart_not_active_implies_order
+#print axioms Payment.Composed.retries_place_at_most_one_order
+#print axioms Payment.Composed.confirmed_implies_order
+#print axioms Payment.Composed.order_exists_blocks_new_payment
+#print axioms Payment.Composed.cart_inactive_resolves_unknown
