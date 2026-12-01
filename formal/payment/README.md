@@ -352,6 +352,7 @@ introspection), the pinned Adobe SDK v0.7.0, and public documentation/source.
 | Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout#order-auto-voided-if-error). | Unknown; now modeled as a lookup |
 | Retry re-authorization | PayPal [documents](https://developer.paypal.com/api/rest/integration/orders-api/troubleshooting/) `ORDER_ALREADY_AUTHORIZED` / `ORDER_ALREADY_CAPTURED` for a repeated operation: an existing effect, not a second hold. Whether Payment Services relies on this or on `PayPal-Request-Id` is unverified. | Documented for PayPal only |
 | Charge without order | Adobe auto-voids an authorization without a Commerce order **only in Authorize mode**. In Authorize and Capture mode, no automatic refund for a capture without an order is documented. `Payment/Settlement.lean` shows retries cannot recover unless Payment Services accepts an existing capture. | **Gap**; modeled |
+| Configured mode | `getPaymentConfig(location: CHECKOUT)` on the configured store reports `payment_intent: authorize` for hosted fields and all other methods (checked 2026-12-01). The stranded-capture case applies only if this changes to Authorize and Capture. | Store verified |
 
 `payment-valid` / `payment-voided` mapping, using PayPal Orders v2
 [order](https://github.com/paypal/PayPal-Java-Server-SDK/blob/main/doc/models/order-status.md),
