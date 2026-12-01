@@ -17,7 +17,10 @@ const settings = {
   suppressHealthCheck: [hegel.HealthCheck.TooSlow],
 };
 
-const CART = 'cart { itemsV2 { items { uid quantity product { sku } } } }';
+const CART_FIELDS = `itemsV2 { items { uid quantity product { sku } prices { total_item_discount { value } } } }
+  applied_coupons { code }
+  prices { grand_total { value } discounts { label amount { value } } }`;
+const CART = `cart { ${CART_FIELDS} }`;
 const ADD = `mutation ($cartId: String!, $cartItems: [CartItemInput!]!) {
   addProductsToCart(cartId: $cartId, cartItems: $cartItems) { ${CART} user_errors { code message } }
 }`;
@@ -37,12 +40,21 @@ const MUTATIONS = {
 // What both sides must agree on; uids differ, so lines are keyed by SKU.
 const linesOf = (cart) => Object.fromEntries((cart?.itemsV2?.items ?? [])
   .map(({ product, quantity }) => [product.sku, quantity]));
+const pricesOf = (cart) => ({
+  coupons: cart.applied_coupons?.map(({ code }) => code) ?? null,
+  lineDiscounts: Object.fromEntries(cart.itemsV2.items
+    .map(({ product, prices }) => [product.sku, prices.total_item_discount.value])),
+  discounts: cart.prices.discounts?.map(({ label, amount }) => ({ label, amount: amount.value }))
+    ?? null,
+  grandTotal: cart.prices.grand_total.value,
+});
 const outcome = (field, { data, errors }) => ({
   error: errors?.map(({ message, extensions }) => ({ message, category: extensions?.category }))
     ?? null,
   userErrors: (data?.[field]?.user_errors ?? data?.[field]?.errors ?? [])
     .map(({ code, message }) => ({ code, message })),
   responseLines: data?.[field] ? linesOf(data[field].cart) : null,
+  responsePrices: data?.[field] ? pricesOf(data[field].cart) : null,
 });
 
 function sides() {
@@ -55,6 +67,7 @@ function sides() {
     uidOf: (sku) => backend.carts.get('cart-1').lines.find((line) => line.sku === sku)?.uid,
     stored: async () => Object.fromEntries(backend.carts.get('cart-1').lines
       .map(({ sku, quantity }) => [sku, quantity])),
+    storedPrices: async () => pricesOf(backend.cartJson()),
   };
   const sandbox = {
     lines: [],
@@ -69,6 +82,10 @@ function sides() {
     },
     uidOf: (sku) => sandbox.lines.find(({ product }) => product.sku === sku)?.uid,
     stored: async () => linesOf(await storedCart(sandbox.cartId)),
+    storedPrices: async () => pricesOf((await gql(
+      `query ($cartId: String!) { cart(cart_id: $cartId) { ${CART_FIELDS} } }`,
+      { cartId: sandbox.cartId },
+    )).data.cart),
   };
   return { model, sandbox };
 }
@@ -81,11 +98,11 @@ const rules = {
     })), { minSize: 1, maxSize: 2 }), 'cartItems');
     await state.compare('ADD', () => ({ cartItems }));
   },
-  // The sandbox has no valid coupons, so only coupon errors are compared. Clearing coupons
+  // 10-OFF is the sandbox's only coupon; codes match case-insensitively. Clearing coupons
   // with REPLACE is left out: on some carts the sandbox answers `Internal server error`.
   applyCoupons: async (tc, state) => {
     const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
-    const couponCodes = tc.draw(gs.arrays(gs.sampledFrom(['NOT-A-COUPON', 'ALSO-NOT-A-COUPON']), {
+    const couponCodes = tc.draw(gs.arrays(gs.sampledFrom(['10-OFF', '10-off', 'NOT-A-COUPON']), {
       minSize: type === 'REPLACE' ? 1 : 0, maxSize: 2,
     }), 'couponCodes');
     await state.compare('APPLY', () => ({ couponCodes, type }));
@@ -104,19 +121,50 @@ const rules = {
   },
 };
 
+// Sends one mutation to both sides, then compares the responses and the stored carts.
+async function newComparison() {
+  const { model, sandbox } = sides();
+  sandbox.cartId = await createGuestCart();
+  return {
+    compare: async (operation, variablesFor) => {
+      const [field] = MUTATIONS[operation];
+      const expected = outcome(field, await sandbox.send(operation, variablesFor(sandbox)));
+      const actual = outcome(field, await model.send(operation, variablesFor(model)));
+      assert.deepEqual(actual, expected, `${field} responds like Commerce`);
+      assert.deepEqual(await model.stored(), await sandbox.stored(), `${field} stores what Commerce stores`);
+      assert.deepEqual(await model.storedPrices(), await sandbox.storedPrices(), `${field} leaves Commerce's prices`);
+    },
+  };
+}
+
 test('sandbox: the in-memory cart backend behaves like Commerce', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
-    const { model, sandbox } = sides();
-    sandbox.cartId = await createGuestCart();
-    const state = {
-      compare: async (operation, variablesFor) => {
-        const [field] = MUTATIONS[operation];
-        const expected = outcome(field, await sandbox.send(operation, variablesFor(sandbox)));
-        const actual = outcome(field, await model.send(operation, variablesFor(model)));
-        assert.deepEqual(actual, expected, `${field} responds like Commerce`);
-        assert.deepEqual(await model.stored(), await sandbox.stored(), `${field} stores what Commerce stores`);
-      },
-    };
-    await hegel.stateful.runAsync(tc, { rules }, state, { stepCount: 5 });
+    await hegel.stateful.runAsync(tc, { rules }, await newComparison(), { stepCount: 5 });
+  }, settings);
+});
+
+// Random sequences rarely hold a coupon and an odd-priced line at once, so this fills a cart
+// with lines whose 10% discounts need rounding ($0.75 and $1.75), applies 10-OFF, then
+// changes quantities.
+test('sandbox: coupon discounts match Commerce', { skip }, async () => {
+  await hegel.testAsync(async (tc) => {
+    const state = await newComparison();
+    let room = 3;
+    const cartItems = ['ADB156', 'ADB216', 'ADB150'].map((sku) => {
+      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: room }), sku);
+      room -= quantity;
+      return { sku, quantity };
+    }).filter(({ quantity }) => quantity > 0);
+    tc.assume(cartItems.length > 0);
+    await state.compare('ADD', () => ({ cartItems }));
+    const couponCodes = [tc.draw(gs.sampledFrom(['10-OFF', '10-off']), 'code')];
+    const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
+    await state.compare('APPLY', () => ({ couponCodes, type }));
+    const updates = cartItems.map(({ sku }) => ({
+      sku, quantity: tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), `new ${sku}`),
+    }));
+    await state.compare('UPDATE', (side) => ({
+      cartItems: updates.map(({ sku, quantity }) => ({ cart_item_uid: side.uidOf(sku), quantity })),
+    }));
   }, settings);
 });

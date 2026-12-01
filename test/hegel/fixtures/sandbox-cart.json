@@ -282,6 +282,242 @@
       "gift_message": null,
       "gift_wrapping": null,
       "customizable_options": []
+    },
+    "ADB156": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0.75,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "PaperMate InkJoy gel pens",
+        "sku": "ADB156",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb156.jpg?store=default&image-type=thumbnail",
+          "label": "PaperMate InkJoy gel pens"
+        },
+        "url_key": "papermate-inkjoy-gel-pens",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "office",
+            "url_key": "office",
+            "name": "Office"
+          },
+          {
+            "url_path": "collections",
+            "url_key": "collections",
+            "name": "Collections"
+          },
+          {
+            "url_path": "collections/event-supplies",
+            "url_key": "event-supplies",
+            "name": "Event supplies"
+          },
+          {
+            "url_path": "office/pens",
+            "url_key": "pens",
+            "name": "Pens"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "ADB216": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 1.75,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Adobe Life sticker set",
+        "sku": "ADB216",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb216.jpg?store=default&image-type=thumbnail",
+          "label": "Adobe Life sticker set"
+        },
+        "url_key": "adobe-life-sticker-set",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "office",
+            "url_key": "office",
+            "name": "Office"
+          },
+          {
+            "url_path": "office/pins-stickers-patches",
+            "url_key": "pins-stickers-patches",
+            "name": "Pins, stickers & patches"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
     }
   },
   "storeConfig": {

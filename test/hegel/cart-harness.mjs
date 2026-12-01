@@ -16,9 +16,15 @@ export const CONFIGURABLE = {
     label, uid: btoa(`configurable/93/${index + 1}`), sku: `HEGEL-TEE-${label.toUpperCase()}`,
   })),
 };
-// Percent-off coupons. The ACCS sandbox has none, so their discounts are unchecked; its
-// coupon errors and their order are checked by cart-model.test.mjs.
-export const COUPONS = { HEGEL10: 10, HEGEL25: 25 };
+// Percent-off coupons. 10-OFF exists on the ACCS sandbox (a rule with no conditions), so
+// cart-model.test.mjs checks it against Commerce; HEGEL25 is model-only.
+export const COUPONS = {
+  '10-OFF': { percent: 10, label: '10% off' },
+  HEGEL25: { percent: 25, label: '25% off' },
+};
+// Commerce matches codes case-insensitively and reports the stored code.
+const couponCode = (code) => Object.keys(COUPONS)
+  .find((known) => known.toUpperCase() === code.toUpperCase());
 const MAX_COUPONS = 1;
 const cents = (value) => Math.round(value * 100) / 100;
 
@@ -127,12 +133,13 @@ export function createCartBackend({
     };
   };
 
-  // Each line's discount is rounded to cents; the cart's discount is their sum.
+  // Each line's discount is rounded half up to cents; the cart's discount is their sum.
   const cartJson = (cartId, lines) => {
     const [coupon] = carts.get(cartId).coupons;
-    const discountOf = (rowTotal) => (coupon ? cents((rowTotal * COUPONS[coupon]) / 100) : 0);
+    const discountOf = (rowTotal) => (coupon
+      ? cents((rowTotal * COUPONS[coupon].percent) / 100) : 0);
     const discountJson = (value) => [{
-      amount: money(value), label: coupon, coupon: { code: coupon }, applied_to: 'ITEM',
+      amount: money(value), label: COUPONS[coupon].label, coupon: { code: coupon }, applied_to: 'ITEM',
     }];
     const items = lines.map((line) => {
       const { uid, quantity } = line;
@@ -232,7 +239,12 @@ export function createCartBackend({
         const sku = lineSku(item);
         if (sku) requested[sku] = (requested[sku] ?? 0) + item.quantity;
       });
-      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)) {
+      // Each new line is checked against the cart stored before the request, but growing a
+      // stored line checks the cart's resulting total.
+      const growsStoredLine = cart.lines.some(({ sku }) => requested[sku]);
+      const added = Object.values(requested).reduce((sum, quantity) => sum + quantity, 0);
+      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)
+        || (growsStoredLine && before + added > maxQuantity)) {
         return failure('addProductsToCart', tooMany.message, 'graphql-input');
       }
       const userErrors = [];
@@ -265,18 +277,28 @@ export function createCartBackend({
       const field = 'applyCouponsToCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
-      // REPLACE counts the codes as sent; APPEND counts distinct codes, applied ones included.
-      const coupons = [...new Set(type === 'REPLACE' ? couponCodes : [...cart.coupons, ...couponCodes])];
-      if ((type === 'REPLACE' ? couponCodes.length : coupons.length) > MAX_COUPONS) {
+      // REPLACE counts the codes as sent. APPEND counts the applied coupons plus the distinct
+      // codes sent (case-sensitive) that aren't applied yet (case-insensitive).
+      const applied = new Set(cart.coupons);
+      const added = [...new Set(couponCodes)].filter((code) => !applied.has(couponCode(code)));
+      const count = type === 'REPLACE' ? couponCodes.length : applied.size + added.length;
+      if (count > MAX_COUPONS) {
         return failure(field, 'Maximum allowed number of applied coupons was exceeded.', 'graphql-no-such-entity');
       }
       if (cart.lines.length === 0 && couponCodes.length > 0) {
         return failure(field, 'Cart does not contain products.', 'graphql-no-such-entity');
       }
-      const unknown = [...new Set(couponCodes)].filter((code) => !COUPONS[code]);
+      const unknown = [...new Set(couponCodes)].filter((code) => !couponCode(code));
       if (unknown.length > 0) {
-        const codes = unknown.map((code) => `"${code}"`).join(', ');
-        return failure(field, `The following coupon codes could not be applied: ${codes}.`, 'graphql-no-such-entity');
+        const list = unknown.map((code) => `"${code}"`).join(', ');
+        return failure(field, `The following coupon codes could not be applied: ${list}.`, 'graphql-no-such-entity');
+      }
+      const codes = (type === 'REPLACE' ? couponCodes : added).map(couponCode);
+      const coupons = [...new Set([...(type === 'REPLACE' ? [] : cart.coupons), ...codes])];
+      // A cart over the quantity limit (one add of several lines can get there) takes no new
+      // coupon; keeping the applied one works.
+      if (coupons.some((code) => !applied.has(code)) && total(cart.lines) > maxQuantity) {
+        return failure(field, tooMany.message, 'graphql-no-such-entity');
       }
       cart.coupons = coupons;
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
@@ -284,11 +306,10 @@ export function createCartBackend({
     UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartId, cartItems }) => {
       const { cart, error: accessError } = cartForUser(cartId, 'updateCartItems');
       if (accessError) return accessError;
-      const before = total(cart.lines);
       const requested = structuredClone(cart.lines);
       const removed = new Set();
       let error = null;
-      let overLimit = false;
+      const changed = new Map();
       cartItems.every(({ cart_item_uid: uid, quantity }) => {
         if (removed.has(uid)) return true;
         const index = requested.findIndex((line) => line.uid === uid);
@@ -303,13 +324,18 @@ export function createCartBackend({
           error = { code: 'COULD_NOT_FIND_CART_ITEM', message: `Could not find cart item with id: ${atob(uid)}.` };
           return false;
         }
-        const old = cart.lines.find((line) => line.uid === uid).quantity;
-        if (before - old + quantity > maxQuantity) overLimit = true;
+        changed.set(uid, quantity);
         requested[index].quantity = quantity;
         return true;
       });
-      if (!error && overLimit) error = tooMany;
+      // The limit applies to the changed quantities; removed lines still count at their stored
+      // quantity, and an update that only removes lines is never over it.
+      const checked = cart.lines
+        .reduce((sum, { uid, quantity }) => sum + (changed.get(uid) ?? quantity), 0);
+      if (!error && changed.size > 0 && checked > maxQuantity) error = tooMany;
       if (!error) cart.lines = requested;
+      // Emptying the cart drops its coupons.
+      if (!error && requested.length === 0) cart.coupons = [];
       return {
         data: {
           updateCartItems: { cart: cartJson(cartId, requested), errors: error ? [error] : [] },
