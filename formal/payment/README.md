@@ -202,28 +202,33 @@ Three counterexamples, each checked by `decide`, show what the assumptions buy:
 
 ### Browser reproduction
 
-`npm run probe:billing` runs the effect-lag trace against the real drop-in. It uses
-a local server on port 3107 and a real guest cart; payment and order writes are
-blocked. With the box unticked, it ticks it and saves shipping in the same task
-(as when the shipping form's 1-second debounce fires right after the click). A
-control run waits 500 ms between the two.
+`npm run probe:billing` runs the trace against the real drop-in. It uses a local
+server on port 3107 and a real guest cart, and blocks payment and order writes.
 
-| | Race (0 ms) | Control (500 ms) |
-| --- | --- | --- |
-| Requests | billing `same_as_shipping`, then shipping only | billing `same_as_shipping`, then shipping + billing |
-| Billing copy | **fails**: "shipping address has not been set" | succeeds |
-| Server billing / shipping | Austin / Dallas (mismatch) | Houston / Houston |
-| Checkbox | unticked by the drop-in, with "We were unable to save your changes" | ticked |
-| Billing form | shown, empty | hidden |
+**API-driven race.** With the box unticked, the probe ticks it and calls the
+drop-in's `setShippingAddress` in the same task. The published `isBillToShipping`
+was still `false` when the save read it, and it flipped to `true` about 6 ms later.
+So the save went out shipping-only. The outcome depends on server timing:
 
-The race is real: the save is sent shipping-only and the cart ends with the wrong
-billing address. The model was wrong about two details. The requests overlap on the
-server rather than running strictly in order, so the billing copy fails instead of
-copying the old address. The drop-in's failure path then unticks the box. As a
-result, the shopper never sees a ticked box with a wrong billing address, and
-`billingFollowsShipping` still holds. What remains is a confusing error, an empty
-billing form, and a stale billing address on the cart until the shopper fills that
-form in.
+| Billing copy | Result |
+| --- | --- |
+| Overlaps the shipping save and fails ("shipping address has not been set") | Box unticked, error "We were unable to save your changes. Please try again later.", empty billing form, cart billing stale |
+| Finishes first | **Box stays ticked, no error, billing form hidden, cart billing ≠ shipping** — the silent state the model predicted, and a `billingFollowsShipping` violation |
+
+Recent runs mostly produced the silent state. A 500 ms gap between tick and save
+usually syncs, but can still fail through the overlap.
+
+**UI-driven race.** With a controlled clock, the probe types a new city and ticks
+the box 10 ms before the shipping form's one-second save fires. It can't: the drop-in
+disables the checkbox from the first keystroke until the save finishes, so the tick
+is ignored. Ticking first and then typing is also safe, because the save happens one
+second later, long after publication. In that run the box stayed unticked with an
+empty billing form, and Place Order did not send `placeOrder`.
+
+**Conclusion.** The race is real in the drop-in API, but shoppers can't reach it
+through the standard forms. It only matters for custom code that calls
+`setShippingAddress` directly; nothing in this storefront does. The Lean model missed
+the checkbox lock, so its counterexample covers more interleavings than the UI allows.
 
 ## Connection to the implementation
 
