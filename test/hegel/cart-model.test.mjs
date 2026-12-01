@@ -21,9 +21,18 @@ const CART = 'cart { itemsV2 { items { uid quantity product { sku } } } }';
 const ADD = `mutation ($cartId: String!, $cartItems: [CartItemInput!]!) {
   addProductsToCart(cartId: $cartId, cartItems: $cartItems) { ${CART} user_errors { code message } }
 }`;
+const APPLY = `mutation ($cartId: String!, $couponCodes: [String!]!, $type: ApplyCouponsStrategy!) {
+  applyCouponsToCart(input: { cart_id: $cartId, coupon_codes: $couponCodes, type: $type }) { ${CART} }
+}`;
 const UPDATE = `mutation ($cartId: String!, $cartItems: [CartItemUpdateInput!]!) {
   updateCartItems(input: { cart_id: $cartId, cart_items: $cartItems }) { ${CART} errors { code message } }
 }`;
+
+const MUTATIONS = {
+  ADD: ['addProductsToCart', ADD, 'ADD_PRODUCTS_TO_CART_MUTATION'],
+  UPDATE: ['updateCartItems', UPDATE, 'UPDATE_PRODUCTS_FROM_CART_MUTATION'],
+  APPLY: ['applyCouponsToCart', APPLY, 'APPLY_COUPONS_TO_CART_MUTATION'],
+};
 
 // What both sides must agree on; uids differ, so lines are keyed by SKU.
 const linesOf = (cart) => Object.fromEntries((cart?.itemsV2?.items ?? [])
@@ -41,7 +50,7 @@ function sides() {
   const model = {
     send: async (operation, variables) => (await backend.fetch('https://commerce.test/graphql', {
       method: 'POST',
-      body: JSON.stringify({ query: `mutation ${operation}`, variables: { ...variables, cartId: 'cart-1' } }),
+      body: JSON.stringify({ query: `mutation ${MUTATIONS[operation][2]}`, variables: { ...variables, cartId: 'cart-1' } }),
     })).json(),
     uidOf: (sku) => backend.carts.get('cart-1').lines.find((line) => line.sku === sku)?.uid,
     stored: async () => Object.fromEntries(backend.carts.get('cart-1').lines
@@ -50,10 +59,10 @@ function sides() {
   const sandbox = {
     lines: [],
     send: async (operation, variables) => {
-      const body = await gql(operation === 'ADD' ? ADD : UPDATE, { ...variables, cartId: sandbox.cartId });
-      const field = operation === 'ADD' ? 'addProductsToCart' : 'updateCartItems';
+      const [field, query] = MUTATIONS[operation];
+      const body = await gql(query, { ...variables, cartId: sandbox.cartId });
       // Track uids from responses that Commerce saved.
-      if (body.data?.[field] && !(operation === 'UPDATE' && body.data[field].errors?.length)) {
+      if (body.data?.[field] && !body.data[field].errors?.length) {
         sandbox.lines = body.data[field].cart.itemsV2.items;
       }
       return body;
@@ -70,7 +79,16 @@ const rules = {
       sku: inner.draw(gs.sampledFrom([...SKUS, 'NOT-A-SKU']), 'sku'),
       quantity: inner.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity'),
     })), { minSize: 1, maxSize: 2 }), 'cartItems');
-    await state.compare('addProductsToCart', 'ADD', () => ({ cartItems }));
+    await state.compare('ADD', () => ({ cartItems }));
+  },
+  // The sandbox has no valid coupons, so only coupon errors are compared. Clearing coupons
+  // with REPLACE is left out: on some carts the sandbox answers `Internal server error`.
+  applyCoupons: async (tc, state) => {
+    const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
+    const couponCodes = tc.draw(gs.arrays(gs.sampledFrom(['NOT-A-COUPON', 'ALSO-NOT-A-COUPON']), {
+      minSize: type === 'REPLACE' ? 1 : 0, maxSize: 2,
+    }), 'couponCodes');
+    await state.compare('APPLY', () => ({ couponCodes, type }));
   },
   update: async (tc, state) => {
     const updates = tc.draw(gs.arrays(gs.composite((inner) => ({
@@ -78,7 +96,7 @@ const rules = {
       quantity: inner.draw(gs.integers({ minValue: 0, maxValue: 4 }), 'quantity'),
     })), { minSize: 1, maxSize: 2 }), 'updates');
     // A line missing from the cart gets a uid Commerce doesn't know.
-    await state.compare('updateCartItems', 'UPDATE', (side) => ({
+    await state.compare('UPDATE', (side) => ({
       cartItems: updates.map(({ sku, quantity }) => ({
         cart_item_uid: side.uidOf(sku) ?? 'MTIzNDU2Nzg5', quantity,
       })),
@@ -91,12 +109,10 @@ test('sandbox: the in-memory cart backend behaves like Commerce', { skip }, asyn
     const { model, sandbox } = sides();
     sandbox.cartId = await createGuestCart();
     const state = {
-      compare: async (field, operation, variablesFor) => {
+      compare: async (operation, variablesFor) => {
+        const [field] = MUTATIONS[operation];
         const expected = outcome(field, await sandbox.send(operation, variablesFor(sandbox)));
-        const actual = outcome(field, await model.send(
-          operation === 'ADD' ? 'ADD_PRODUCTS_TO_CART_MUTATION' : 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
-          variablesFor(model),
-        ));
+        const actual = outcome(field, await model.send(operation, variablesFor(model)));
         assert.deepEqual(actual, expected, `${field} responds like Commerce`);
         assert.deepEqual(await model.stored(), await sandbox.stored(), `${field} stores what Commerce stores`);
       },

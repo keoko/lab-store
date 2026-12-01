@@ -16,6 +16,12 @@ export const CONFIGURABLE = {
     label, uid: btoa(`configurable/93/${index + 1}`), sku: `HEGEL-TEE-${label.toUpperCase()}`,
   })),
 };
+// Percent-off coupons. The ACCS sandbox has none, so their discounts are unchecked; its
+// coupon errors and their order are checked by cart-model.test.mjs.
+export const COUPONS = { HEGEL10: 10, HEGEL25: 25 };
+const MAX_COUPONS = 1;
+const cents = (value) => Math.round(value * 100) / 100;
+
 const variantOf = ({ sku, selected_options: options }) => (sku === CONFIGURABLE.sku
   ? CONFIGURABLE.values.find(({ uid }) => options?.length === 1 && options[0] === uid)
   : undefined);
@@ -34,6 +40,7 @@ export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
   return {
     addProductsToCart: api.addProductsToCart,
     updateProductsFromCart: api.updateProductsFromCart,
+    applyCouponsToCart: api.applyCouponsToCart,
     // What cart containers render.
     publishedCart: () => events.lastPayload('cart/data') ?? null,
     // What the next updateProductsFromCart call builds its request from.
@@ -54,7 +61,8 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 // - addProductsToCart saves each known SKU and reports unknown ones in `user_errors`, but
 //   fails as a whole, with a top-level error, if a line breaks the limit;
 // - updateCartItems applies items in order. Removing an unknown or already removed line is
-//   ignored; changing an unknown one stops with an error. It saves nothing if any item fails
+//   ignored, and later items for a removed line are skipped; changing a line that was never
+//   in the cart stops with an error. It saves nothing if any item fails
 //   or breaks the limit, yet its response cart shows the requested quantities;
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
@@ -62,7 +70,8 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 // - a configurable product's variant is chosen by its parent SKU and `selected_options`, and
 //   each variant is its own cart line. An add without a valid option is a `user_errors` entry.
 // Responses to adds and updates can be held and delivered in any order.
-const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION']);
+const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
+  'APPLY_COUPONS_TO_CART_MUTATION']);
 
 export function createCartBackend({
   maxQuantity = 3, holdResponses = false, customerLines = [],
@@ -71,8 +80,11 @@ export function createCartBackend({
   // Commerce uids are base64 item IDs.
   const newUid = () => btoa(String(nextUid++)); // eslint-disable-line no-plusplus
   const carts = new Map([
-    ['cart-1', { lines: [], active: true, customer: false }],
+    ['cart-1', {
+      lines: [], active: true, customer: false, coupons: [],
+    }],
     ['customer-cart', {
+      coupons: [],
       lines: customerLines.map(({ sku, quantity }) => ({ uid: newUid(), sku, quantity })),
       active: true,
       customer: true,
@@ -115,31 +127,45 @@ export function createCartBackend({
     };
   };
 
+  // Each line's discount is rounded to cents; the cart's discount is their sum.
   const cartJson = (cartId, lines) => {
+    const [coupon] = carts.get(cartId).coupons;
+    const discountOf = (rowTotal) => (coupon ? cents((rowTotal * COUPONS[coupon]) / 100) : 0);
+    const discountJson = (value) => [{
+      amount: money(value), label: coupon, coupon: { code: coupon }, applied_to: 'ITEM',
+    }];
     const items = lines.map((line) => {
       const { uid, quantity } = line;
       const template = itemJson(line);
-      const price = template.prices.price.value;
+      const rowTotal = cents(template.prices.price.value * quantity);
+      const discount = discountOf(rowTotal);
       Object.assign(template.prices, {
-        row_total: money(price * quantity),
-        row_total_including_tax: money(price * quantity),
+        row_total: money(rowTotal),
+        row_total_including_tax: money(rowTotal),
+        total_item_discount: money(discount),
+        discounts: coupon && discount > 0 ? discountJson(discount) : null,
       });
       return { ...template, uid, quantity };
     });
-    const subtotal = items.reduce((sum, item) => sum + item.prices.row_total.value, 0);
+    const subtotal = cents(items.reduce((sum, item) => sum + item.prices.row_total.value, 0));
+    const discount = cents(items
+      .reduce((sum, item) => sum + item.prices.total_item_discount.value, 0));
     const cart = structuredClone(fixture.cart);
     cart.id = cartId;
     cart.itemsV2.items = items;
     cart.itemsV2.total_count = items.length;
     cart.total_quantity = total(lines);
-    ['subtotal_with_discount_excluding_tax', 'subtotal_including_tax', 'subtotal_excluding_tax',
-      'grand_total', 'grand_total_excluding_tax']
-      .filter((key) => cart.prices[key]).forEach((key) => { cart.prices[key] = money(subtotal); });
+    ['subtotal_including_tax', 'subtotal_excluding_tax']
+      .forEach((key) => { cart.prices[key] = money(subtotal); });
+    ['subtotal_with_discount_excluding_tax', 'grand_total', 'grand_total_excluding_tax']
+      .forEach((key) => { cart.prices[key] = money(cents(subtotal - discount)); });
+    cart.prices.discounts = discount > 0 ? discountJson(discount) : null;
+    cart.applied_coupons = coupon ? [{ code: coupon }] : null;
     return cart;
   };
 
   const failure = (field, message, category) => {
-    const error = { message, path: [field], extensions: { category } };
+    const error = { message, path: [field], ...(category && { extensions: { category } }) };
     return { data: { [field]: null }, graphqlErrors: [error], errors: [error] };
   };
 
@@ -161,7 +187,9 @@ export function createCartBackend({
     CREATE_GUEST_CART_MUTATION: () => {
       if (backend.signedIn) return failure('createGuestCart', 'Use `Query.customerCart` for logged in customer.', 'graphql-already-exists');
       const cartId = `cart-${carts.size}`;
-      carts.set(cartId, { lines: [], active: true, customer: false });
+      carts.set(cartId, {
+        lines: [], active: true, customer: false, coupons: [],
+      });
       backend.guestCartId = cartId;
       return { data: { createGuestCart: { cart: { id: cartId } } } };
     },
@@ -233,6 +261,26 @@ export function createCartBackend({
         errors: userErrors,
       };
     },
+    APPLY_COUPONS_TO_CART_MUTATION: ({ cartId, couponCodes, type }) => {
+      const field = 'applyCouponsToCart';
+      const { cart, error } = cartForUser(cartId, field);
+      if (error) return error;
+      // REPLACE counts the codes as sent; APPEND counts distinct codes, applied ones included.
+      const coupons = [...new Set(type === 'REPLACE' ? couponCodes : [...cart.coupons, ...couponCodes])];
+      if ((type === 'REPLACE' ? couponCodes.length : coupons.length) > MAX_COUPONS) {
+        return failure(field, 'Maximum allowed number of applied coupons was exceeded.', 'graphql-no-such-entity');
+      }
+      if (cart.lines.length === 0 && couponCodes.length > 0) {
+        return failure(field, 'Cart does not contain products.', 'graphql-no-such-entity');
+      }
+      const unknown = [...new Set(couponCodes)].filter((code) => !COUPONS[code]);
+      if (unknown.length > 0) {
+        const codes = unknown.map((code) => `"${code}"`).join(', ');
+        return failure(field, `The following coupon codes could not be applied: ${codes}.`, 'graphql-no-such-entity');
+      }
+      cart.coupons = coupons;
+      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+    },
     UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartId, cartItems }) => {
       const { cart, error: accessError } = cartForUser(cartId, 'updateCartItems');
       if (accessError) return accessError;
@@ -245,8 +293,10 @@ export function createCartBackend({
         if (removed.has(uid)) return true;
         const index = requested.findIndex((line) => line.uid === uid);
         if (quantity === 0) {
-          if (index >= 0) requested.splice(index, 1);
-          removed.add(uid);
+          if (index >= 0) {
+            requested.splice(index, 1);
+            removed.add(uid);
+          }
           return true;
         }
         if (index < 0) {
@@ -294,6 +344,11 @@ export function createCartBackend({
     return new Promise((resolve) => { backend.held.push(() => resolve(response())); });
   };
 
+  // The shopper's cart as Commerce would return it now.
+  backend.cartJson = () => {
+    const cartId = backend.signedIn ? 'customer-cart' : backend.guestCartId;
+    return cartJson(cartId, carts.get(cartId).lines);
+  };
   // Delivers the held response at `index` (in send order).
   backend.deliver = (index) => backend.held.splice(index, 1)[0]();
   return backend;
@@ -307,3 +362,20 @@ const shopperView = (items) => {
 
 export const cartFromBackend = (backend) => shopperView(backend.lines);
 export const cartFromModel = (cart) => shopperView(cart?.items ?? []);
+
+// Prices as shoppers see them: applied coupons, discount and grand total.
+const discountTotal = (discounts) => cents((discounts ?? [])
+  .reduce((sum, { amount }) => sum + amount.value, 0));
+export const pricesFromBackend = (backend) => {
+  const { applied_coupons: coupons, prices } = backend.cartJson();
+  return {
+    coupons: (coupons ?? []).map(({ code }) => code),
+    discount: discountTotal(prices.discounts),
+    grandTotal: prices.grand_total.value,
+  };
+};
+export const pricesFromModel = (cart) => ({
+  coupons: (cart?.appliedCoupons ?? []).map(({ code }) => code),
+  discount: discountTotal(cart?.appliedDiscounts),
+  grandTotal: cart?.total?.includingTax?.value ?? 0,
+});

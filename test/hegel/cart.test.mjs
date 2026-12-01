@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
+  CONFIGURABLE, COUPONS, SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
+  pricesFromBackend, pricesFromModel,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 
@@ -40,6 +41,7 @@ function settledCheck({ backend, cart, calls }) {
   const stored = cartFromBackend(backend);
   assert.deepEqual(cartFromModel(cart.publishedCart()), stored, 'the published cart matches the backend cart');
   assert.deepEqual(cartFromModel(cart.persistedCart()), stored, 'the persisted cart matches the backend cart');
+  assert.deepEqual(pricesFromModel(cart.publishedCart()), pricesFromBackend(backend), 'the published prices match the backend prices');
 }
 
 // Lines the drop-in can update: known to both the shopper's cart and the backend.
@@ -50,8 +52,10 @@ const updatableLines = ({ backend, cart }) => {
 
 const optionUIDs = gs.sampledFrom(CONFIGURABLE.values.map(({ uid }) => [uid]));
 
+const couponCodes = [...Object.keys(COUPONS), 'NOT-A-COUPON'];
+
 function cartMachine({
-  skus, quantities, faults, removalFaults, reorder, settleEachCall,
+  skus, quantities, faults, removalFaults, coupons, reorder, settleEachCall,
 }) {
   const positive = quantities.filter((quantity) => quantity > 0);
   // `requestFaults` holds one fault per request the call may send.
@@ -94,6 +98,12 @@ function cartMachine({
       const optionsUIDs = tc.draw(optionUIDs, 'options');
       return run(tc, state, `updateProductsFromCart(${uid}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]), [faults, removalFaults]);
     },
+    applyCoupons: (tc, state) => {
+      if (!coupons) return undefined;
+      const codes = tc.draw(gs.arrays(gs.sampledFrom(couponCodes), { maxSize: 2 }), 'codes');
+      const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
+      return run(tc, state, `applyCouponsToCart(${JSON.stringify(codes)}, ${type})`, () => state.cart.applyCouponsToCart(codes, type));
+    },
     settle: async (_tc, state) => {
       await settle(state);
       settledCheck(state);
@@ -111,7 +121,7 @@ function cartMachine({
 
 async function runCartProperty({
   maxQuantity = ACCEPTING_LIMIT, skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
-  removalFaults = ['none'], reorder = false, settleEachCall = !reorder, mutate,
+  removalFaults = ['none'], coupons = false, reorder = false, settleEachCall = !reorder, mutate,
   testCases = settings.testCases,
 }) {
   // Requests of concurrent calls can't be told apart, and an option change sends two.
@@ -123,15 +133,17 @@ async function runCartProperty({
       backend, cart, calls: [], pending: [],
     };
     await hegel.stateful.runAsync(tc, cartMachine({
-      skus, quantities, faults, removalFaults, reorder, settleEachCall,
+      skus, quantities, faults, removalFaults, coupons, reorder, settleEachCall,
     }), state, { stepCount: 15 });
     await settle(state);
     settledCheck(state);
   }, { ...settings, testCases });
 }
 
-test('cart publishes the backend cart after accepted adds, updates, option changes, removals and network failures', async () => {
-  await runCartProperty({ skus: [...SKUS, CONFIGURABLE.sku], faults: ['none', 'network-before-commit'] });
+test('cart publishes the backend cart after adds, updates, option changes, coupons, removals and network failures', async () => {
+  await runCartProperty({
+    skus: [...SKUS, CONFIGURABLE.sku], coupons: true, faults: ['none', 'network-before-commit'],
+  });
 });
 
 test('the cart property detects an add that publishes the previous cart', async () => {
