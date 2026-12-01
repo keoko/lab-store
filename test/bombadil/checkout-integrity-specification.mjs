@@ -1,6 +1,6 @@
 import { always, eventually } from '@antithesishq/bombadil';
 import { actions, extract, registerCustomAction } from '@antithesishq/bombadil/browser';
-import { canSubmitTestOrder, testGuest } from './checkout-policy.mjs';
+import { testGuest, testOrderGuardProblems } from './checkout-policy.mjs';
 import {
   captureCheckoutIntent, compareCartToIntent, compareOrderToIntent, orderIntegrityQuery,
 } from './order-integrity.mjs';
@@ -122,6 +122,15 @@ const advance = registerCustomAction('verifyPersistedCheckoutData', async (docum
       await fillAddress('billing', '100 Test Street');
       await setInput('shipping_street', '101 Test Street');
       await pause(1500);
+      // Shipping options are busy (disabled) while an address save is in flight, and a click
+      // on a disabled radio is ignored, so keep re-querying and clicking until flat rate sticks.
+      await waitFor(() => {
+        const busy = document.querySelector('.checkout-shipping-methods__options--busy');
+        const option = document.querySelector('input[name="shipping-method"][value="flatrate - flatrate"]');
+        if (!option || busy || option.disabled) return false;
+        if (!option.checked) option.click();
+        return option.checked;
+      });
       const shipping = document.querySelector('input[name="shipping-method"][value="flatrate - flatrate"]');
       const payment = document.querySelector('input[name="payment-method"][value="checkmo"]');
       if (!shipping || !payment) throw new Error('Approved offline payment / flat-rate shipping unavailable.');
@@ -142,6 +151,12 @@ const advance = registerCustomAction('verifyPersistedCheckoutData', async (docum
     }
     if (report.stage === 'submit') {
       if (Date.now() - report.preparedAt < 12000) {
+        const checked = document.querySelector('input[name="shipping-method"]:checked')?.value ?? null;
+        report.shippingTimeline ??= [];
+        if (report.shippingTimeline.at(-1)?.checked !== checked) {
+          report.shippingTimeline.push({ afterMs: Date.now() - report.preparedAt, checked });
+          save();
+        }
         await pause(500);
         return;
       }
@@ -165,7 +180,39 @@ const advance = registerCustomAction('verifyPersistedCheckoutData', async (docum
         offlinePayment: intent.payment_method === 'checkmo',
         shippingSelected: intent.shipping_value === 'flatrate - flatrate',
       };
-      if (!canSubmitTestOrder(state, cart)) throw new Error('Synthetic sandbox order guard rejected the cart.');
+      const guardProblems = testOrderGuardProblems(state, cart);
+      if (guardProblems.length) {
+        const summarize = (address) => address && {
+          firstName: address.firstName,
+          lastName: address.lastName,
+          street: address.street,
+          city: address.city,
+          postCode: address.postCode,
+          country: address.country?.code,
+          telephone: address.telephone,
+        };
+        report.differences = guardProblems;
+        report.guardCart = {
+          isGuest: cart?.isGuest,
+          isEmpty: cart?.isEmpty,
+          email: cart?.email,
+          payment: cart?.selectedPaymentMethod?.code,
+          billing: summarize(cart?.billingAddress),
+          shipping: cart?.shippingAddresses?.map((address) => ({
+            ...summarize(address),
+            method: address.selectedShippingMethod?.code,
+          })),
+        };
+        report.guardState = state;
+        report.guardShipping = {
+          uiChecked: document.querySelector('input[name="shipping-method"]:checked')?.value ?? null,
+          uiOptions: [...document.querySelectorAll('input[name="shipping-method"]')].map((input) => input.value),
+          available: (cart?.shippingAddresses?.[0]?.availableShippingMethods ?? [])
+            .map((option) => `${option.carrier?.code}_${option.code} ${option.amount?.value}`),
+          syncError: document.querySelector('.checkout-shipping-methods__error')?.textContent.trim() || null,
+        };
+        throw new Error('Synthetic sandbox order guard rejected the cart.');
+      }
       const mismatches = compareCartToIntent(intent, cart);
       if (mismatches.length) {
         report.differences = mismatches;

@@ -83,6 +83,13 @@ number.
 It does not use confirmation-screen text or the placement response as the data
 oracle. The guest token is used only to identify the order for readback.
 
+The sandbox lists free shipping first and selects it by default. Shipping options
+are disabled while an address save is in flight, so the scenario keeps clicking
+flat rate until it stays selected. If the guard still refuses the cart, the
+failure report names the failed checks (`differences`) and includes the cart
+(`guardCart`) and the page's shipping options (`guardShipping`,
+`shippingTimeline`).
+
 `integrity.json` records the captured intent, fresh order and differing field
 paths beside the trace. An incomplete scenario or missing readback fails the
 runner even if the bounded Bombadil run otherwise exits successfully. No order

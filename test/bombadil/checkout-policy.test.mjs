@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canSubmitTestOrder, testGuest } from './checkout-policy.mjs';
+import { canSubmitTestOrder, testGuest, testOrderGuardProblems } from './checkout-policy.mjs';
 import { isAllowedUrl, parseOptions } from './policy.mjs';
 
 const state = {
@@ -52,4 +52,16 @@ test('submission guard permits only synthetic guest data with offline payment', 
     { billingAddress: { ...address, firstName: 'Other' } },
     { shippingAddresses: [] },
   ].forEach((change) => assert.equal(canSubmitTestOrder(state, { ...cart, ...change }), false));
+});
+
+test('submission guard names the checks a cart fails', () => {
+  assert.deepEqual(testOrderGuardProblems(state, cart), []);
+  assert.deepEqual(
+    testOrderGuardProblems({ ...state, termsAccepted: false }, { ...cart, email: 'someone@example.com' }),
+    ['termsAccepted', 'email'],
+  );
+  assert.deepEqual(
+    testOrderGuardProblems(state, null).slice(0, 2),
+    ['guestCart', 'nonEmptyCart'],
+  );
 });

@@ -45,15 +45,27 @@ export function isTestAddress(address) {
     && ['100 Test Street', '101 Test Street'].includes(address.street?.[0]);
 }
 
+// Names of the guard checks that fail; an empty list means the order may be submitted.
+export function testOrderGuardProblems(state, cart) {
+  const checks = {
+    path: state.path === '/checkout',
+    notAttempted: !state.attempted,
+    prepared: Boolean(state.prepared) && state.preparedAge >= 12000,
+    termsAccepted: Boolean(state.termsAccepted),
+    offlinePayment: Boolean(state.offlinePayment),
+    shippingSelected: Boolean(state.shippingSelected),
+    guestCart: cart?.isGuest === true,
+    nonEmptyCart: cart?.isEmpty === false,
+    email: cart?.email === testGuest.email,
+    paymentMethod: cart?.selectedPaymentMethod?.code === 'checkmo',
+    billingAddress: isTestAddress(cart?.billingAddress),
+    singleShippingAddress: cart?.shippingAddresses?.length === 1,
+    shippingAddress: isTestAddress(cart?.shippingAddresses?.[0]),
+    shippingMethod: cart?.shippingAddresses?.[0]?.selectedShippingMethod?.code === 'flatrate',
+  };
+  return Object.keys(checks).filter((name) => !checks[name]);
+}
+
 export function canSubmitTestOrder(state, cart) {
-  return state.path === '/checkout' && !state.attempted
-    && state.prepared && state.preparedAge >= 12000
-    && state.termsAccepted && state.offlinePayment && state.shippingSelected
-    && cart?.isGuest === true && cart.isEmpty === false
-    && cart.email === testGuest.email
-    && cart.selectedPaymentMethod?.code === 'checkmo'
-    && isTestAddress(cart.billingAddress)
-    && cart.shippingAddresses?.length === 1
-    && isTestAddress(cart.shippingAddresses[0])
-    && cart.shippingAddresses[0].selectedShippingMethod?.code === 'flatrate';
+  return testOrderGuardProblems(state, cart).length === 0;
 }
