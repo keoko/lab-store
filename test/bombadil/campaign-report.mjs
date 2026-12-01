@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
   'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'fuzzCheckoutMethod', 'restoreCheckoutFields',
+  'fuzzEmailThenPlaceOrder',
 ]);
 
 export function createRunReport(trace) {
@@ -18,6 +19,8 @@ export function createRunReport(trace) {
     freshBrowser: null,
     orderAttempts: 0,
     ordersObserved: 0,
+    // Highest blocked order request count seen per page.
+    blockedOrders: new Map(),
     inputPairs: new Set(),
     recentInputs: [],
     actionKinds: new Set(),
@@ -61,6 +64,13 @@ export function recordTraceState(report, row) {
     const observed = Math.max(value.orderCount || 0, value.orderNumber ? 1 : 0);
     report.ordersObserved = Math.max(report.ordersObserved, observed);
   });
+  metadata.snapshots.filter((snapshot) => snapshot.name === 'backend').forEach(({ value }) => {
+    if (!value?.page || !value.blockedOrderCount) return;
+    report.blockedOrders.set(value.page, Math.max(
+      report.blockedOrders.get(value.page) || 0,
+      value.blockedOrderCount,
+    ));
+  });
   metadata.violations.forEach((violation) => {
     const unshown = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')
       ?.value?.errors?.filter((error) => !error.shown && !error.superseded)
@@ -95,6 +105,8 @@ export function combineRunReports(reports, inspectionErrors = []) {
     freshBrowserRuns: reports.filter((report) => report.freshBrowser === true).length,
     orderAttempts: reports.reduce((sum, report) => sum + report.orderAttempts, 0),
     ordersObserved: reports.reduce((sum, report) => sum + report.ordersObserved, 0),
+    blockedOrders: reports.reduce((sum, report) => sum
+      + [...report.blockedOrders.values()].reduce((total, count) => total + count, 0), 0),
     forbiddenPaths: [...new Set(reports.flatMap((report) => [...report.paths]
       .filter((path) => !['/cart', '/checkout'].includes(path))))],
     violations: reports.flatMap((report) => [...report.violations.values()]

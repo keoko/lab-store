@@ -269,3 +269,29 @@ export function renderedFormMismatches(form, server) {
   judge('billing', form.billing ?? (form.billToShipping === true ? form.shipping : null));
   return result;
 }
+
+// Emails `fuzzEmailThenPlaceOrder` types before clicking Place order (client-valid ones),
+// and how long it waits in between, in milliseconds.
+export const emailRaceValues = fieldValues('customer-email')
+  .filter((value) => /^\s*[^@\s]+@[^@\s]+\.[^@\s]+\s*$/.test(value));
+export const emailRaceDelays = [0, 500, 3000];
+
+// Why an intercepted order request might not carry the email the shopper sees. `order` is
+// recorded by the probe when the request is issued: `emailSaves` (guest email saves still
+// awaiting a response), `field` (the visible email, or null), `cartEmailKnown` and
+// `cartEmail` (the latest cart email reported by a response on this page that arrived
+// before the request).
+export function orderEmailProblems(order) {
+  const problems = [];
+  if (order.emailSaves > 0) problems.push('email save in flight');
+  if (order.field !== null && order.cartEmailKnown
+    && formText(order.field) !== formText(order.cartEmail)) problems.push('cart email differs');
+  return problems;
+}
+
+// Whether GraphQL request text is a mutation that places an order (placeOrder,
+// setPaymentMethodAndPlaceOrder, placeNegotiableQuoteOrder). Queries that merely mention
+// one, such as reCAPTCHA's `recaptchaFormConfig(formType: PLACE_ORDER)`, are not.
+export function isOrderMutation(text) {
+  return /\bmutation\b/i.test(text) && /place_?(?:negotiable_?quote_?)?order/i.test(text);
+}

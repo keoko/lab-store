@@ -5,8 +5,9 @@ import {
 import { checkoutExploration } from './checkout-specification.mjs';
 import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, methodRadioNames,
-  renderedCartMismatches, renderedFormMismatches, savedAddressRadioNames, toggleSelectors,
+  cartAmountsAreValid, checkoutFieldIds, displayedAmount, emailRaceDelays, emailRaceValues,
+  fieldValues, methodRadioNames, orderEmailProblems, renderedCartMismatches,
+  renderedFormMismatches, savedAddressRadioNames, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
@@ -21,6 +22,8 @@ export {
 
 const backend = extract(({ window }) => {
   const probe = backendProbe(window);
+  // Campaigns never send order requests; see fuzzEmailThenPlaceOrder.
+  probe.blockOrders = true;
   return {
     page: probe.page,
     now: Math.round(window.performance.now()),
@@ -35,20 +38,34 @@ const backend = extract(({ window }) => {
     inFlight: probe.inFlight,
     lastResponseAt: Math.round(probe.lastResponseAt),
     lastInputAt: Math.round(probe.lastInputAt),
+    // Each order request with the latest cart email whose response arrived before it.
+    blockedOrders: probe.blockedOrders.map((order) => {
+      const confirmed = probe.cartEmails.filter((entry) => entry.at <= order.at)
+        .reduce((latest, entry) => (!latest || entry.at >= latest.at ? entry : latest), null);
+      return {
+        ...order,
+        at: Math.round(order.at),
+        cartEmailKnown: Boolean(confirmed),
+        cartEmail: confirmed?.value ?? null,
+      };
+    }),
+    blockedOrderCount: probe.blockedOrderCount,
   };
 });
 
 // Drop-ins log backend errors as "FetchError: ..." after the response; those are judged by
-// backendErrorsAreShown instead. Other console errors, or ones without a recent backend
-// error on the same page, still fail.
+// backendErrorsAreShown instead. Errors for a blocked order request are expected too. Other
+// console errors, or ones without a recent backend error on the same page, still fail.
 const campaignConsole = extract((snapshot) => {
   const errors = filterConsoleErrors(snapshot.console);
   const probe = backendProbe(snapshot.window);
   const now = snapshot.window.performance.now();
   const recentBackendError = probe.backendErrors.some((error) => now - error.at < 10000);
+  const recentBlockedOrder = probe.blockedOrders.some((order) => now - order.at < 10000);
   return {
-    unexpected: errors.filter((entry) => !(recentBackendError
-      && entry.message.startsWith('FetchError: '))),
+    unexpected: errors.filter((entry) => !((recentBackendError || recentBlockedOrder)
+      && entry.message.startsWith('FetchError: '))
+      && !(recentBlockedOrder && entry.message.includes('Bombadil blocked this order request'))),
   };
 });
 
@@ -241,6 +258,50 @@ const pause = registerCustomAction('waitForCheckoutFuzz', async (_document, wind
   await new Promise((resolve) => { window.setTimeout(resolve, 250); });
 });
 
+// Offline payment methods, which place the order with a single GraphQL mutation. Hosted
+// card fields (Payment Services) submit outside the page's fetch and are never clicked.
+const offlinePayments = ['checkmo', 'banktransfer', 'cashondelivery', 'purchaseorder', 'free'];
+
+// The Place order button, only while clicking it cannot place an order: the probe answers
+// order requests in the page (its fetch wrapper is live and blocking), an offline payment
+// is selected, and the button is the drop-in's plain button rather than a form submit.
+function safePlaceOrderButton(document, window) {
+  const probe = window.bombadilFetchProbe;
+  const button = document.querySelector('.checkout-place-order__button');
+  const safe = window.location.pathname === '/checkout' && probe?.blockOrders === true
+    && typeof probe.fetch === 'function' && window.fetch === probe.fetch
+    && offlinePayments.includes(document.querySelector('input[name="payment-method"]:checked')?.value)
+    && button && button.type === 'button' && !button.form && !button.disabled;
+  return safe ? button : null;
+}
+
+// Types a guest email and clicks Place order `delay` ms later, the way a shopper who edits
+// the email and goes straight for the button would (the edit blurs the field, which starts
+// the drop-in's email save immediately). It then holds until the order request is issued
+// or the click's handling ends (at most 10 s): the drop-in covers the page with a spinner
+// meanwhile, so no other action may edit the form underneath it.
+const emailThenPlaceOrder = registerCustomAction('fuzzEmailThenPlaceOrder', async (document, window, value, delay) => {
+  const sleep = (ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+  if (!emailRaceValues.includes(value) || !emailRaceDelays.includes(delay)
+    || !safePlaceOrderButton(document, window)
+    || !applyEdit(document, window, 'customer-email', value)) return;
+  if (delay) await sleep(delay);
+  const button = safePlaceOrderButton(document, window);
+  if (!button) return;
+  const probe = window.bombadilFetchProbe;
+  const before = probe.blockedOrderCount;
+  const clickedAt = window.performance.now();
+  button.click();
+  while (window.performance.now() - clickedAt < 10000) {
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(100);
+    if (probe.blockedOrderCount > before) return;
+    const current = document.querySelector('.checkout-place-order__button');
+    if (window.performance.now() - clickedAt >= 1000 && probe.inFlight === 0
+      && current && !current.disabled) return;
+  }
+});
+
 const exploring = () => checkoutState.current.prepared && !checkoutState.current.attempted;
 
 export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.current.prepared);
@@ -258,6 +319,16 @@ export const checkoutMutations = weighted([
     .map(({ id, value }) => region(id, value))).when(exploring)],
   [2, actions(() => (campaignState.current.path === '/checkout' ? [restore()] : [])).when(exploring)],
   [1, actions(() => ['/cart', '/checkout'].map((path) => navigate(path))).when(exploring)],
+  [4, actions(() => {
+    const {
+      path, emailVisible, placeOrderReady, paymentMethod,
+    } = campaignState.current;
+    return path === '/checkout' && emailVisible && placeOrderReady
+      && offlinePayments.includes(paymentMethod)
+      ? emailRaceValues.flatMap((value) => emailRaceDelays
+        .map((delay) => emailThenPlaceOrder(value, delay)))
+      : [];
+  }).when(exploring)],
   [5, actions(() => [pause()])],
 ]);
 
@@ -352,6 +423,13 @@ export const placeOrderReflectsServer = always(() => {
   return (!rendered || renderedCartMismatches(rendered, server).length === 0)
     && (now - lastInputAt < 2000 || renderedFormMismatches(form, server).length === 0);
 });
+
+// Every order request the page issues (blocked by the probe) must carry the email the
+// shopper sees: no guest email save may still be awaiting its response, and the cart email
+// the latest response reported must equal the visible email. Requests are compared at the
+// moment they are issued; a save in flight races the order on the server.
+export const placeOrderUsesShownEmail = always(() => backend.current.blockedOrders
+  .every((order) => orderEmailProblems(order).length === 0));
 
 // Signed-in customers check out without the guest email field.
 export const signedInCheckoutHasNoEmail = always(() => campaignState.current.path !== '/checkout'

@@ -60,7 +60,8 @@ async function run() {
     console.info(`Campaign: ${summary.runs} runs, ${summary.states} captured states, `
       + `${summary.mutations} mutation actions, ${summary.uniqueInputs} distinct field/value pairs.`);
     console.info(`Coverage: ${summary.checkoutRuns} runs reached checkout; `
-      + `${summary.exploredRuns} runs mutated checkout; ${summary.orderAttempts} order attempts.`);
+      + `${summary.exploredRuns} runs mutated checkout; ${summary.orderAttempts} order attempts; `
+      + `${summary.blockedOrders} Place order requests blocked in the page.`);
     console.info(`Report: ${fileURLToPath(new URL('summary.json', directory))}`);
     if (!summary.exploredRuns || summary.inspectionErrors.length
       || summary.orderAttempts || summary.ordersObserved || summary.forbiddenPaths.length

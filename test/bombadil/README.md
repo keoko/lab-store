@@ -113,7 +113,14 @@ exercise fresh starting states. No fixed number of tests or coverage is promised
 
 **Campaigns never place orders.** `--allow-order` and `--verify-order-data` are
 rejected with `--fuzz`. No generic clicks, keyboard submits or hosted payments
-are generated; authentication and account creation happen only in the
+are generated. The one Place order click (`fuzzEmailThenPlaceOrder`, below) happens
+only while the probe's fetch wrapper is live on the page and answers every order
+request (any GraphQL mutation naming `placeOrder`, `setPaymentMethodAndPlaceOrder`
+or `placeNegotiableQuoteOrder`, or any GraphQL POST whose body it cannot read; queries
+such as reCAPTCHA's `recaptchaFormConfig(formType: PLACE_ORDER)` pass) with a GraphQL error instead of sending
+it, an offline payment method (check/money order, bank transfer, cash on delivery,
+purchase order or free) is selected, and the button is the drop-in's `type="button"`
+outside any form. Authentication and account creation happen only in the
 `--customer new` seed below. Only `/cart` and `/checkout` navigation is permitted.
 The separate opt-in smoke modes still support one order (guest only).
 Guest carts, throwaway customers and synthetic address changes remain on the sandbox.
@@ -202,6 +209,15 @@ these selections with the cart the server returns (any cart response counts):
   on this page has reported. A field the server rejected without feedback
   (see the findings below) also fails this property: Place order would submit
   the previously saved value.
+- `placeOrderUsesShownEmail`: `fuzzEmailThenPlaceOrder` types a client-valid guest
+  email and clicks Place order 0, 0.5 or 3 seconds later, then holds until the order
+  request is issued or the click's handling ends (the drop-in's spinner keeps a
+  shopper from editing meanwhile). Every order request the
+  page issues (always blocked, see above) must be issued with no guest email save
+  awaiting its response, and with the cart email the latest response reported
+  equal to the visible email. The drop-in saves the email on blur without a pending
+  flag, so a click right after editing the email may race the save on the server.
+  The campaign summary counts blocked Place order requests.
 
 A five-minute live campaign with free/flat-rate shipping and four offline payment
 methods clicked every method and found no mismatches (67 states with a saved
@@ -372,9 +388,14 @@ Reproduction against a live backend is best-effort, not deterministic.
   `bombadil-checkout@example.invalid` while the field showed the new address,
   even though a generic error was displayed) and for whitespace-only city and
   street (the cart kept `Café` and `100 Test Street`, with no error shown).
-- Code reading, not observed: address edits keep Place order disabled until saved
-  (`isSetAddressRequestPending` is set before the debounce), but the guest email
-  is saved after a debounce with no pending flag. Clicking Place order blurs the
-  field, which starts `setGuestEmailOnCart` without awaiting it, so the order
-  mutation races the email save. `placeOrderReflectsServer` waits two seconds
-  after the last edit and does not cover this window.
+- `placeOrderUsesShownEmail` (4-minute guest campaign, 2 of 4 runs): Place order
+  does not wait for the guest email save. Unlike addresses, whose
+  `isSetAddressRequestPending` disables Place order, the email is saved on blur
+  with no pending flag. A click right after typing `bombadil@example.invalid`
+  issued `placeOrder` about 1 s later while
+  `setGuestEmail` was still in flight; the cart still held
+  `bombadil-checkout@example.invalid`, and the email save's response arrived 26 ms
+  after the order request left. In other clicks the save happened to finish
+  first. Separately, a 65-character email local part passes client validation,
+  the server rejects it ("Invalid email format"), and Place order still issues the
+  order with the previously saved email.

@@ -16,7 +16,8 @@ const phoneRejection = 'The shipping address contains invalid data: Invalid Phon
 
 // Serves a page that issues one GraphQL mutation after the probe is installed, answers it
 // with `graphql` (an array is served in order, repeating the last), then runs
-// `afterResponse` in the page. Returns the exit code and violations.
+// `afterResponse` in the page. Returns the exit code, violations, `backend` snapshots and
+// the GraphQL bodies the server `received`.
 async function runProbeFixture(context, {
   graphql, markup = '', afterResponse = '', properties, path = '/',
   requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
@@ -28,12 +29,18 @@ async function runProbeFixture(context, {
   const spec = `${directory}/specification.mjs`;
   const trace = `${directory}/trace.bin`;
   const responses = [graphql].flat();
+  const received = [];
   let served = 0;
   const server = createServer((request, response) => {
     if (request.url === '/graphql') {
-      response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify(responses[Math.min(served, responses.length - 1)]));
-      served += 1;
+      let body = '';
+      request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => {
+        received.push(body);
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify(responses[Math.min(served, responses.length - 1)]));
+        served += 1;
+      });
       return;
     }
     response.setHeader('Content-Type', 'text/html');
@@ -75,6 +82,7 @@ async function runProbeFixture(context, {
   const rows = inspection.stdout.trim().split('\n').map(JSON.parse);
   return {
     ...result,
+    received,
     backend: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'backend')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
@@ -458,6 +466,55 @@ test('a stale checkout is not judged while Place order is disabled', {
 }, async (context) => {
   const result = await checkRenderedCart(context, { quantity: 1, buttonDisabled: true });
   assert.equal(result.code, 0, result.output);
+});
+
+// The shopper sees new@example.invalid. The page saves it (the server answers with
+// `cartEmail`) and issues an order request either after the save's response (`concurrent`
+// false) or in the same tick as the save, as the drop-in does when Place order is clicked
+// right after editing the email.
+async function checkEmailRace(context, { concurrent, cartEmail = 'new@example.invalid' }) {
+  const save = 'mutation setGuestEmail { setGuestEmailOnCart { cart { email } } }';
+  const order = 'mutation placeOrder { placeOrder { orderV2 { number } } }';
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    requestBody: concurrent ? 'query GUEST_CART_QUERY { x }' : save,
+    graphql: { data: { setGuestEmailOnCart: { cart: { email: cartEmail, is_virtual: false } } } },
+    markup: '<input id="customer-email" type="email" value="new@example.invalid">',
+    afterResponse: concurrent
+      ? `fetch('/graphql', { method: 'POST', body: ${JSON.stringify(save)} });
+        await fetch('/graphql', { method: 'POST', body: ${JSON.stringify(order)} });`
+      : `await fetch('/graphql', { method: 'POST', body: ${JSON.stringify(order)} });`,
+    properties: ['placeOrderUsesShownEmail'],
+  });
+  assert.ok(result.backend.some((value) => value?.blockedOrderCount === 1), 'The order must be blocked.');
+  assert.ok(result.received.length > 0);
+  assert.ok(result.received.every((body) => !/placeOrder/i.test(body)), 'No order may reach the server.');
+  return result;
+}
+
+test('an order request issued after the email save settled passes and is never sent', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkEmailRace(context, { concurrent: false });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('an order request issued while the email save is in flight fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkEmailRace(context, { concurrent: true });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['placeOrderUsesShownEmail']);
+});
+
+test('an order request after the server kept another email fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkEmailRace(context, {
+    concurrent: false, cartEmail: 'bombadil-checkout@example.invalid',
+  });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['placeOrderUsesShownEmail']);
 });
 
 test('backend error without visible feedback fails only the feedback property', {

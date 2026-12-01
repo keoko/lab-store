@@ -18,3 +18,4 @@ scripts/__dropins__/**/*.map
 
 .scout/
 .bombadil/
+.playwright-mcp/

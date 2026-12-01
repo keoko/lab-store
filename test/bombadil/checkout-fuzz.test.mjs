@@ -4,8 +4,8 @@ import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
   addressKey, addressSaveFlag, cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues,
-  renderedCartMismatches, renderedFormMismatches, savedAddressKey, serverAddressBook,
-  serverAddresses, serverCart, toggleSelectors,
+  isOrderMutation, orderEmailProblems, renderedCartMismatches, renderedFormMismatches,
+  savedAddressKey, serverAddressBook, serverAddresses, serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -368,6 +368,48 @@ test('amount property rejects nonfinite, negative and nonnumeric totals', () => 
   assert.equal(cartAmountsAreValid(cart(0)), true);
   assert.equal(cartAmountsAreValid(cart(15)), true);
   [-1, NaN, Infinity, '15'].forEach((value) => assert.equal(cartAmountsAreValid(cart(value)), false));
+});
+
+test('only order mutations are treated as order requests', () => {
+  [
+    '{"query":"mutation PLACE_ORDER_MUTATION($cartId: String!) { placeOrder(input: {cart_id: $cartId}) { errors { code } } }"}',
+    '{"query":"mutation setPaymentMethodAndPlaceOrder($cartId: String!) { x }"}',
+    'mutation PLACE_NEGOTIABLE_QUOTE_ORDER_MUTATION { placeNegotiableQuoteOrder { order { number } } }',
+  ].forEach((text) => assert.equal(isOrderMutation(text), true, text));
+  [
+    'query {\n  PLACE_ORDER: recaptchaFormConfig(formType: PLACE_ORDER) { is_enabled }\n}',
+    'mutation setGuestEmail { setGuestEmailOnCart { cart { email } } }',
+  ].forEach((text) => assert.equal(isOrderMutation(text), false, text));
+});
+
+test('an order request is judged against the email shown when it was issued', () => {
+  const order = {
+    emailSaves: 0, field: 'new@example.invalid', cartEmailKnown: true, cartEmail: ' new@example.invalid',
+  };
+  assert.deepEqual(orderEmailProblems(order), []);
+  assert.deepEqual(orderEmailProblems({ ...order, emailSaves: 1 }), ['email save in flight']);
+  assert.deepEqual(orderEmailProblems({ ...order, cartEmail: 'old@example.invalid' }), ['cart email differs']);
+  assert.deepEqual(orderEmailProblems({ ...order, cartEmail: null }), ['cart email differs']);
+  assert.deepEqual(orderEmailProblems({ ...order, cartEmailKnown: false, cartEmail: null }), []);
+  assert.deepEqual(orderEmailProblems({ ...order, field: null, cartEmail: 'old@example.invalid' }), []);
+});
+
+test('campaign reporting counts Place order requests blocked on each page', () => {
+  const report = createRunReport('trace-0.bin');
+  const row = (page, blockedOrderCount) => ({
+    index: 0,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action: { Custom: { name: 'fuzzEmailThenPlaceOrder', arguments: ['bombadil@example.invalid', 0] } },
+      snapshots: [{ name: 'backend', value: { page, blockedOrderCount } }],
+      violations: [],
+    },
+  });
+  [row('a', 1), row('a', 2), row('a', 2), row('b', 1)].forEach((state) => recordTraceState(report, state));
+  const result = combineRunReports([report]);
+  assert.equal(result.blockedOrders, 3);
+  assert.equal(result.mutations, 4);
+  assert.equal(result.orderAttempts, 0);
 });
 
 test('campaign reporting counts distinct inputs, repeated violations, resets and order attempts', () => {

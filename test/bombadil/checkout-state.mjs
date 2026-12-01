@@ -1,6 +1,6 @@
 import { extract } from '@antithesishq/bombadil/browser';
 import {
-  addressSaveFlag, serverAddressBook, serverAddresses, serverCart,
+  addressSaveFlag, isOrderMutation, serverAddressBook, serverAddresses, serverCart,
 } from './checkout-fuzz-policy.mjs';
 import { checkoutMode } from './checkout-policy.mjs';
 
@@ -62,6 +62,23 @@ function operationName(args) {
     || source.match(/\{\s*(\w+)/)?.[1] || 'unknown';
 }
 
+// Any order mutation (see isOrderMutation), and any non-GET GraphQL request whose body
+// cannot be read.
+function isOrderRequest(window, args, graphql) {
+  const request = args[0] instanceof window.Request ? args[0] : null;
+  const body = args[1]?.body;
+  const method = String(args[1]?.method || request?.method || 'GET').toUpperCase();
+  const opaque = method !== 'GET' && (request !== null || (body != null && typeof body !== 'string'));
+  const text = `${String(request?.url || args[0])}\n${typeof body === 'string' ? body : ''}`;
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text.replace(/\+/g, ' '));
+  } catch {
+    // Keep the raw text.
+  }
+  return (graphql && opaque) || isOrderMutation(decoded);
+}
+
 // Installed on the first snapshot of each page, so earlier requests are not observed.
 // Backend errors are timestamped on response arrival, before the page can react, and each
 // error is marked shown once error UI text newly appears at or after that time.
@@ -87,6 +104,15 @@ export function backendProbe(window) {
     saveBoxChecked: { shipping: null, billing: null },
     visibleFeedback: [],
     feedbackAppearedAt: [],
+    // Set by the fuzz campaign: order requests are then answered in the page, never sent.
+    blockOrders: false,
+    fetch: null,
+    // Guest email saves sent whose response has not arrived yet.
+    emailSaves: 0,
+    // Cart emails reported by responses, stamped with the response's arrival time.
+    cartEmails: [],
+    blockedOrders: [],
+    blockedOrderCount: 0,
   };
   window.bombadilFetchProbe = probe;
   const record = (at, operation, messages) => {
@@ -117,9 +143,28 @@ export function backendProbe(window) {
     }
   };
   const original = window.fetch;
+  // Records what the shopper sees when an order request is issued, then answers it with a
+  // GraphQL error instead of sending it.
+  const blockOrder = (args) => {
+    const field = document.getElementById('customer-email');
+    probe.blockedOrderCount += 1;
+    probe.blockedOrders.push({
+      at: window.performance.now(),
+      operation: operationName(args),
+      emailSaves: probe.emailSaves,
+      field: field && field.getBoundingClientRect().height > 0 ? field.value : null,
+    });
+    if (probe.blockedOrders.length > 10) probe.blockedOrders.shift();
+    return new window.Response(JSON.stringify({
+      errors: [{ message: 'Bombadil blocked this order request.' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
   window.fetch = async (...args) => {
-    probe.inFlight += 1;
     const graphql = String(args[0]?.url || args[0]).includes('graphql');
+    if (probe.blockOrders && isOrderRequest(window, args, graphql)) return blockOrder(args);
+    probe.inFlight += 1;
+    const emailSave = graphql && /setGuestEmail/i.test(operationName(args));
+    if (emailSave) probe.emailSaves += 1;
     if (graphql) checkSaveFlag(args);
     try {
       const response = await original.apply(window, args);
@@ -137,9 +182,14 @@ export function backendProbe(window) {
           if (book && (!probe.addressBook || probe.addressBook.at <= at)) {
             probe.addressBook = { at, entries: book };
           }
-          Object.entries(serverCart(body)).forEach(([key, value]) => {
+          const cart = serverCart(body);
+          Object.entries(cart).forEach(([key, value]) => {
             if (!probe.cart[key] || probe.cart[key].at <= at) probe.cart[key] = { at, value };
           });
+          if ('email' in cart) {
+            probe.cartEmails.push({ at, value: cart.email });
+            if (probe.cartEmails.length > 20) probe.cartEmails.shift();
+          }
           if (!Array.isArray(body?.errors) || !body.errors.length) {
             // A later accepted save of the same operation supersedes earlier rejections.
             probe.backendErrors.forEach((error) => {
@@ -160,6 +210,7 @@ export function backendProbe(window) {
       throw error;
     } finally {
       probe.inFlight -= 1;
+      if (emailSave) probe.emailSaves -= 1;
       if (graphql) probe.lastResponseAt = window.performance.now();
     }
   };
@@ -194,6 +245,7 @@ export function backendProbe(window) {
   ['input', 'change'].forEach((type) => document.addEventListener(type, () => {
     probe.lastInputAt = window.performance.now();
   }, true));
+  probe.fetch = window.fetch;
   poll();
   window.setInterval(poll, 100);
   return probe;
