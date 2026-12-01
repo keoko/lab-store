@@ -30,3 +30,4 @@ import Payment.BillToShipping
 #print axioms Payment.Settlement.authorize_mode_hold_is_voidable
 #print axioms Payment.Settlement.stranded_capture_is_permanent
 #print axioms Checkout.BillToShipping.atomic_publish_billing_follows_shipping
+#print axioms Checkout.BillToShipping.Form.form_saves_billing_follows_shipping

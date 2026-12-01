@@ -227,8 +227,26 @@ empty billing form, and Place Order did not send `placeOrder`.
 
 **Conclusion.** The race is real in the drop-in API, but shoppers can't reach it
 through the standard forms. It only matters for custom code that calls
-`setShippingAddress` directly; nothing in this storefront does. The Lean model missed
-the checkbox lock, so its counterexample covers more interleavings than the UI allows.
+`setShippingAddress` directly; nothing in this storefront does.
+
+### Model with the checkbox lock
+
+The first model missed the lock, so it allowed more interleavings than the UI does.
+`BillToShipping.Form` adds it. Typing starts a pending edit (`edit`), and the save is
+queued later (`fire`), reading the published value. While an edit is pending, the
+checkbox ignores clicks. Publication still lags, and `fire` may still run before it.
+
+`form_saves_billing_follows_shipping` proves that billing equals shipping whenever
+the box is ticked, published and nothing is queued. This holds in every reachable
+state, given one timing assumption: typing doesn't start within one render of a
+click. Two counterexamples show that each piece is needed:
+
+- **Without the lock:** type, tick, then the save fires. This is the probe's
+  clock-controlled trace, which the real lock blocked.
+- **Without the timing assumption:** tick, then start typing before publication.
+
+The model's lock ends when the save is queued. The real one lasts until the save
+completes, so the real UI is at least as protected.
 
 ## Connection to the implementation
 

@@ -148,4 +148,142 @@ example :
     s.checked = true /\ s.queue = [] /\ s.server.billing ≠ s.server.shipping := by
   decide
 
+/-!
+## Shipping saves through the form
+
+The browser probe showed the drop-in protects shoppers differently from the
+model above. Shipping saves come from the form: an input starts a one-second
+debounce (`edit`), after which the save is queued (`fire`), reading the published
+checkbox value. The checkbox is disabled from the first input until the save
+completes (`lock`). The `fire` step is still allowed to happen before `publish`.
+
+One timing assumption remains: a shopper cannot start typing within one render
+of clicking the checkbox (`Allowed`).
+-/
+
+namespace Form
+
+structure F where
+  checked : Bool := true
+  published : Bool := true
+  editing : Option Nat := none
+  queue : List Req := []
+  server : Server := {}
+  deriving DecidableEq, Repr
+
+inductive Ev where
+  | toggle (checked : Bool)
+  | publish
+  | edit (address : Nat)
+  | fire
+  | process
+  | billSameFails
+  deriving DecidableEq, Repr
+
+def step (lock : Bool) (s : F) : Ev -> F
+  | .toggle b =>
+      if lock && s.editing.isSome then s
+      else
+        let s := { s with checked := b }
+        if b then { s with queue := s.queue ++ [.billSame] } else s
+  | .publish => { s with published := s.checked }
+  | .edit a => { s with editing := some a }
+  | .fire =>
+      match s.editing with
+      | none => s
+      | some a =>
+          { s with editing := none,
+                   queue := s.queue ++ [if s.published then .shipAndBill a else .shipOnly a] }
+  | .process =>
+      match s.queue with
+      | [] => s
+      | r :: rest => { s with queue := rest, server := apply s.server r }
+  | .billSameFails =>
+      match s.queue with
+      | .billSame :: rest => { s with queue := rest, checked := false }
+      | _ => s
+
+def allowed (s : F) : Ev -> Bool
+  | .edit _ => s.published == s.checked
+  | _ => true
+
+inductive Reachable (lock : Bool) : F -> Prop where
+  | init : Reachable lock {}
+  | step (s : F) (e : Ev) : Reachable lock s -> allowed s e = true -> Reachable lock (step lock s e)
+
+def Follows (s : F) : Prop :=
+  s.checked = true -> s.published = true -> s.queue = [] -> s.server.billing = s.server.shipping
+
+def Inv (s : F) : Prop :=
+  (s.checked = true ->
+      (applyAll s.queue s.server).billing = (applyAll s.queue s.server).shipping)
+    /\ (s.editing.isSome = true -> s.checked = true -> s.published = true)
+
+theorem step_inv (s : F) (e : Ev) (h : Inv s) (ha : allowed s e = true) :
+    Inv (step true s e) := by
+  obtain ⟨checked, published, editing, queue, server⟩ := s
+  obtain ⟨h1, h2⟩ := h
+  simp only at h1 h2
+  cases e with
+  | toggle b =>
+    cases editing <;> cases b <;> simp_all [step, Inv, applyAll_append, apply]
+  | publish => simp_all [step, Inv]
+  | edit a =>
+    simp only [allowed, beq_iff_eq] at ha
+    subst ha
+    simp_all [step, Inv]
+  | fire =>
+    cases editing with
+    | none => simp_all [step, Inv]
+    | some a =>
+      cases checked <;> cases published <;> simp_all [step, Inv, applyAll_append, apply]
+  | process =>
+    cases queue with
+    | nil => simp_all [step, Inv]
+    | cons r rest => exact ⟨h1, h2⟩
+  | billSameFails =>
+    cases queue with
+    | nil => simp_all [step, Inv]
+    | cons r rest => cases r <;> simp_all [step, Inv]
+
+theorem form_saves_billing_follows_shipping (s : F) (h : Reachable true s) : Follows s := by
+  have inv : Inv s := by
+    induction h with
+    | init => simp [Inv, applyAll]
+    | step s e _ ha ih => exact step_inv s e ih ha
+  intro hc _ hq
+  have := inv.1 hc
+  simp [hq, applyAll] at this
+  exact this
+
+def run (lock : Bool) (events : List Ev) : F := events.foldl (step lock) {}
+
+def valid (events : List Ev) : Bool :=
+  (events.foldl (fun (acc : F × Bool) e => (step false acc.1 e, acc.2 && allowed acc.1 e))
+    ({}, true)).2
+
+-- Without the lock, the shopper ticks the box while a typed edit is pending.
+private def unlocked : List Ev :=
+  [.toggle false, .publish, .edit 1, .toggle true, .fire, .publish, .process, .process]
+
+example : valid unlocked = true := by decide
+example :
+    let s := run false unlocked
+    s.checked = true /\ s.published = true /\ s.queue = [] /\ s.server.billing ≠ s.server.shipping := by
+  decide
+example : (run true unlocked).checked = false := by decide
+
+-- With the lock but without the timing assumption: typing starts within one render
+-- of the tick.
+private def fastTyping : List Ev :=
+  [.toggle false, .publish, .toggle true, .edit 1, .fire, .publish, .process, .process]
+
+example : valid fastTyping = false := by decide
+example :
+    let s := run true fastTyping
+    s.checked = true /\ s.published = true /\ s.queue = [] /\ s.server.billing ≠ s.server.shipping := by
+  decide
+
+end Form
+
 end Checkout.BillToShipping
