@@ -200,10 +200,30 @@ Three counterexamples, each checked by `decide`, show what the assumptions buy:
 - **Partial failure.** A combined request whose billing half fails also leaves the
   box checked and out of sync.
 
-These are model-level findings. The effect-lag window is short (a single render)
-and has not been reproduced in a browser. Bombadil checks the same property on
-real traces, but only against the interleavings it happens to explore. The proof
-covers all interleavings of the model, but not the drop-in code itself.
+### Browser reproduction
+
+`npm run probe:billing` runs the effect-lag trace against the real drop-in. It uses
+a local server on port 3107 and a real guest cart; payment and order writes are
+blocked. With the box unticked, it ticks it and saves shipping in the same task
+(as when the shipping form's 1-second debounce fires right after the click). A
+control run waits 500 ms between the two.
+
+| | Race (0 ms) | Control (500 ms) |
+| --- | --- | --- |
+| Requests | billing `same_as_shipping`, then shipping only | billing `same_as_shipping`, then shipping + billing |
+| Billing copy | **fails**: "shipping address has not been set" | succeeds |
+| Server billing / shipping | Austin / Dallas (mismatch) | Houston / Houston |
+| Checkbox | unticked by the drop-in, with "We were unable to save your changes" | ticked |
+| Billing form | shown, empty | hidden |
+
+The race is real: the save is sent shipping-only and the cart ends with the wrong
+billing address. The model was wrong about two details. The requests overlap on the
+server rather than running strictly in order, so the billing copy fails instead of
+copying the old address. The drop-in's failure path then unticks the box. As a
+result, the shopper never sees a ticked box with a wrong billing address, and
+`billingFollowsShipping` still holds. What remains is a confusing error, an empty
+billing form, and a stale billing address on the cart until the shopper fills that
+form in.
 
 ## Connection to the implementation
 

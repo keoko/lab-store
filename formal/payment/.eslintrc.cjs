@@ -4,7 +4,7 @@ module.exports = {
   ...base,
   env: { node: true, es2022: true },
   parser: require.resolve('@babel/eslint-parser'),
-  overrides: [{ files: ['browser-probe.mjs'], env: { browser: true } }],
+  overrides: [{ files: ['browser-probe.mjs', 'billing-race-probe.mjs'], env: { browser: true } }],
   rules: {
     ...base.rules,
     'import/extensions': ['error', { js: 'always', mjs: 'always' }],

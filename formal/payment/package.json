@@ -7,6 +7,7 @@
     "test:dropin": "npm run build && node --experimental-vm-modules --test --test-timeout=15000 test/dropin.test.mjs",
     "test:sdk": "npm run build && node sdk-source.mjs && node --experimental-vm-modules --test --test-timeout=15000 test/sdk-cases.mjs",
     "probe:browser": "node browser-probe.mjs",
+    "probe:billing": "node billing-race-probe.mjs",
     "lint": "eslint \"*.mjs\" \"test/*.mjs\"",
     "demo": "npm run build && node --experimental-vm-modules test/demo.mjs",
     "products": "node products.mjs"
