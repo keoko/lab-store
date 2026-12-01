@@ -4,7 +4,8 @@ import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
   addressKey, addressSaveFlag, cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues,
-  savedAddressKey, serverAddressBook, serverAddresses, serverCart, toggleSelectors,
+  renderedCartMismatches, renderedFormMismatches, savedAddressKey, serverAddressBook,
+  serverAddresses, serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 
@@ -168,6 +169,189 @@ test('address requests report the save-in-address-book flag only for new address
   assert.equal(addressSaveFlag(body({ shippingAddress: { customer_address_id: 2 } })), null);
   assert.equal(addressSaveFlag('mutation setShippingAddressOnCart { x }'), null);
   assert.deepEqual(serverCart({ data: { cart: { is_virtual: true } } }), { isVirtual: true });
+});
+
+const money = (value) => ({ value, currency: 'USD' });
+const cartLine = (sku, quantity, rowTotal, extra = {}) => ({
+  quantity,
+  product: { sku },
+  prices: {
+    row_total: money(rowTotal),
+    row_total_including_tax: money(rowTotal),
+    total_item_discount: money(0),
+  },
+  ...extra,
+});
+
+test('server cart reports complete line items and the subtotals the UI may show', () => {
+  const cart = serverCart({
+    data: {
+      cart: {
+        prices: {
+          grand_total: money(45),
+          subtotal_excluding_tax: money(30),
+          subtotal_including_tax: money(32.4),
+          subtotal_with_discount_excluding_tax: money(27),
+        },
+        itemsV2: {
+          items: [
+            cartLine('ADB150', 2, 20),
+            cartLine('MH01', 1, 10, {
+              configured_variant: { sku: 'MH01-XS-Black' },
+              prices: { row_total: money(10), total_item_discount: money(3) },
+            }),
+          ],
+        },
+      },
+    },
+  });
+  assert.deepEqual(cart.subtotal, [30, 32.4, 27]);
+  assert.deepEqual(cart.items, [
+    { skus: ['ADB150'], quantity: 2, rowTotals: [20, 20, 20, 20] },
+    { skus: ['MH01', 'MH01-XS-Black'], quantity: 1, rowTotals: [10, 7] },
+  ]);
+  assert.deepEqual(serverCart({ data: { cart: { itemsV2: { items: [] } } } }), { items: [] });
+});
+
+test('rendered cart must show exactly the server lines, subtotal, shipping and total', () => {
+  const server = {
+    items: [
+      { skus: ['ADB150'], quantity: 2, rowTotals: [20] },
+      { skus: ['MH01', 'MH01-XS-Black'], quantity: 1, rowTotals: [10, 7] },
+    ],
+    subtotal: [30, 27],
+    shipping: { code: 'flatrate - flatrate', amount: 15 },
+    grandTotal: 42,
+  };
+  const shown = {
+    items: [
+      { sku: 'MH01-XS-Black', quantity: 1, rowTotal: 7 },
+      { sku: 'ADB150', quantity: 2, rowTotal: 20 },
+    ],
+    subtotal: 27,
+    shipping: 15,
+    total: 42,
+  };
+  assert.deepEqual(renderedCartMismatches(shown, server), []);
+  [
+    [{ items: [shown.items[1]] }, ['items.MH01-XS-Black']],
+    [{ items: [...shown.items, { sku: 'EXTRA', quantity: 1, rowTotal: 0 }] }, ['items.EXTRA']],
+    [{ items: [shown.items[0], { ...shown.items[1], quantity: 1 }] }, ['items.ADB150', 'items.ADB150']],
+    [{ items: [shown.items[0], { ...shown.items[1], rowTotal: 10 }] }, ['items.ADB150', 'items.ADB150']],
+    [{ subtotal: 30.01 }, ['subtotal']],
+    [{ shipping: null }, ['shipping']],
+    [{ total: 45 }, ['total']],
+    [{ total: null }, ['total']],
+  ].forEach(([change, expected]) => {
+    assert.deepEqual(renderedCartMismatches({ ...shown, ...change }, server), expected);
+  });
+  assert.deepEqual(renderedCartMismatches(
+    {
+      items: [], subtotal: null, shipping: null, total: null,
+    },
+    { shipping: null },
+  ), [], 'values the server has not reported are not judged');
+});
+
+const graphqlAddress = {
+  firstname: 'Bombadil',
+  lastname: 'Test',
+  company: null,
+  street: ['100 Test Street'],
+  city: 'Austin',
+  postcode: '78758',
+  telephone: '2025550100',
+  vat_id: null,
+  country: { code: 'US' },
+  region: { code: 'TX', label: 'Texas', region_id: 57 },
+};
+
+test('server cart reports the cart email and full addresses, ignoring customers and partial carts', () => {
+  const cart = serverCart({
+    data: {
+      customer: { email: 'customer@example.invalid' },
+      setGuestEmailOnCart: {
+        cart: {
+          is_virtual: false,
+          email: 'cart@example.invalid',
+          billing_address: graphqlAddress,
+          shipping_addresses: [graphqlAddress],
+        },
+      },
+    },
+  });
+  assert.equal(cart.email, 'cart@example.invalid');
+  assert.equal(cart.billingAddress.regionCode, 'TX');
+  assert.deepEqual(cart.shippingAddress.street, ['100 Test Street']);
+  const partial = serverCart({
+    data: { cart: { shipping_addresses: [{ country: { code: 'US' }, postcode: '78758' }] } },
+  });
+  assert.equal('shippingAddress' in partial, false);
+  assert.deepEqual(serverCart({
+    data: {
+      cart: {
+        is_virtual: false, email: null, billing_address: null, shipping_addresses: [],
+      },
+    },
+  }), {
+    isVirtual: false, email: null, billingAddress: null, shippingAddress: null,
+  });
+});
+
+test('visible valid forms must show exactly the server email and addresses', () => {
+  const formAddress = {
+    firstname: 'Bombadil',
+    lastname: 'Test',
+    company: '',
+    street: ['100 Test Street', ''],
+    city: 'Austin',
+    postcode: '78758',
+    telephone: '2025550100',
+    vat_id: '',
+    country: 'US',
+    region: 'TX',
+    regionIsCode: true,
+    valid: true,
+  };
+  const saved = serverCart({
+    data: {
+      cart: {
+        is_virtual: false,
+        email: 'bombadil@example.invalid',
+        billing_address: graphqlAddress,
+        shipping_addresses: [graphqlAddress],
+      },
+    },
+  });
+  const form = {
+    email: { value: ' bombadil@example.invalid ', valid: true },
+    shipping: formAddress,
+    billing: { ...formAddress, street: ['100  Test Street'] },
+    billToShipping: false,
+  };
+  assert.deepEqual(renderedFormMismatches(form, saved), []);
+  [
+    [{ email: { value: 'other@example.invalid', valid: true } }, ['email']],
+    [{ shipping: { ...formAddress, street: ['101 Test Street', ''] } }, ['shipping.street']],
+    [{ shipping: { ...formAddress, street: ['100 Test Street', 'Suite 2'] } }, ['shipping.street']],
+    [{ billing: { ...formAddress, telephone: 'abc' } }, ['billing.telephone']],
+    [{ billing: { ...formAddress, region: 'CA' } }, ['billing.region']],
+    [{ billing: { ...formAddress, region: 'Texas', regionIsCode: false } }, []],
+    [{ billing: null, billToShipping: true, shipping: { ...formAddress, city: 'Dallas' } },
+      ['shipping.city', 'billing.city']],
+    [{ billing: null, billToShipping: false, shipping: formAddress }, []],
+  ].forEach(([change, expected]) => {
+    assert.deepEqual(renderedFormMismatches({ ...form, ...change }, saved), expected);
+  });
+  const stale = { ...formAddress, city: 'Dallas' };
+  assert.deepEqual(renderedFormMismatches({
+    email: { value: 'not-an-email', valid: false },
+    shipping: { ...stale, valid: false },
+    billing: { ...stale, valid: false },
+  }, saved), [], 'forms failing client validation are not judged');
+  assert.deepEqual(renderedFormMismatches(form, {
+    email: null, shippingAddress: null,
+  }), [], 'missing server values are not judged');
 });
 
 test('displayed amounts parse currency, thousands separators and free shipping', () => {

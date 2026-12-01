@@ -6,7 +6,7 @@ import { checkoutExploration } from './checkout-specification.mjs';
 import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
   cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues, methodRadioNames,
-  savedAddressRadioNames, toggleSelectors,
+  renderedCartMismatches, renderedFormMismatches, savedAddressRadioNames, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
@@ -32,6 +32,9 @@ const backend = extract(({ window }) => {
     addressBook: probe.addressBook,
     addressBookBaseline: window.sessionStorage.getItem('bombadil-address-book'),
     saveFlagMismatches: probe.saveFlagMismatches,
+    inFlight: probe.inFlight,
+    lastResponseAt: Math.round(probe.lastResponseAt),
+    lastInputAt: Math.round(probe.lastInputAt),
   };
 });
 
@@ -85,6 +88,55 @@ const campaignState = extract(({ document, window }) => {
       total: displayedAmount(document.querySelector('.cart-order-summary__total')?.textContent),
       shipping: displayedAmount(document.querySelector('.checkout-estimate-shipping__price')?.textContent),
     } : null,
+    rendered: visible(document.querySelector('.cart-order-summary__total'))
+      && document.querySelector('.checkout__cart-summary [data-testid="cart-list"]') ? {
+        items: [...document.querySelectorAll('.checkout__cart-summary .dropin-cart-item')].map((item) => {
+          const quantity = item.querySelector('.dropin-cart-item__quantity__number')
+            || item.querySelector('.dropin-cart-item__price__quantity');
+          const prices = [...item.querySelectorAll('.dropin-cart-item__row-total .dropin-price')]
+            .filter((price) => !price.classList.contains('dropin-price--strikethrough'));
+          return {
+            sku: item.querySelector('[data-testid="cart-list-item-sku"]')?.textContent.trim() ?? null,
+            quantity: quantity ? Number.parseFloat(quantity.textContent) : null,
+            rowTotal: displayedAmount(prices.at(-1)?.textContent),
+          };
+        }),
+        subtotal: displayedAmount(document.querySelector('.checkout__order-summary [data-testid="subtotal"]')?.textContent),
+        shipping: displayedAmount(document.querySelector('.checkout-estimate-shipping__price')?.textContent),
+        total: displayedAmount(document.querySelector('.cart-order-summary__total')?.textContent),
+      } : null,
+    placeOrderReady: Boolean(visible(document.querySelector('.checkout-place-order__button'))),
+    form: (() => {
+      const shown = (selector) => [...document.querySelectorAll(selector)].some(visible);
+      const address = (kind) => {
+        if (!visible(document.getElementById(`${kind}_firstname`))) return null;
+        const value = (field) => document.getElementById(`${kind}_${field}`)?.value ?? '';
+        const region = document.getElementById(`${kind}_region`);
+        const scope = `.checkout__${kind}-form`;
+        return {
+          ...Object.fromEntries(['firstname', 'lastname', 'company', 'city', 'postcode',
+            'telephone', 'vat_id'].map((field) => [field, value(field)])),
+          street: [value('street'), value('street_multiline_2')],
+          country: value('country_code'),
+          // Region selects use "CODE,id" values; free-text regions hold the label.
+          region: region?.tagName === 'SELECT' ? region.value.split(',')[0] : region?.value ?? '',
+          regionIsCode: region?.tagName === 'SELECT',
+          // The drop-in marks required fields with aria-required and blocks Place order
+          // while one is empty; whitespace-only values pass its validation.
+          valid: [...document.querySelectorAll(`${scope} input, ${scope} select`)]
+            .every((element) => element.validity.valid
+              && !(element.getAttribute('aria-required') === 'true' && element.value === ''))
+            && !shown(`${scope} .dropin-field__hint--error`),
+        };
+      };
+      const email = document.getElementById('customer-email');
+      return {
+        email: visible(email) ? { value: email.value, valid: email.validity.valid } : null,
+        shipping: address('shipping'),
+        billing: address('billing'),
+        billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
+      };
+    })(),
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
     signedIn: document.cookie.includes('auth_dropin_user_token='),
     ready: Boolean(document.querySelector('#customer-email, .checkout__shipping-form input, '
@@ -276,6 +328,29 @@ export const summaryMatchesServer = always(() => {
       || (sameAmount(summary.total, cart.grandTotal?.value)
         && sameAmount(summary.shipping, cart.shipping?.value?.amount));
   }).within(5, 'seconds');
+});
+
+// Whenever the shopper could press Place order, what they see must be exactly the server
+// cart, as reported by the latest cart responses on this page:
+// - the line items (SKU, quantity, row total), subtotal, shipping and total;
+// - once no field has been edited for 2 seconds, the email and every visible address form
+//   that passes client validation (a hidden billing form billed to shipping must match the
+//   shipping form).
+// Unlike the convergence properties above there is no grace window: it is judged in every
+// state where GraphQL has been idle for 2 seconds, which leaves drop-ins time to render their
+// latest response. Values the server has not reported on this page are not judged.
+export const placeOrderReflectsServer = always(() => {
+  const {
+    now, inFlight, lastResponseAt, lastInputAt, cart,
+  } = backend.current;
+  const {
+    path, placeOrderReady, rendered, form,
+  } = campaignState.current;
+  if (path !== '/checkout' || !placeOrderReady || inFlight > 0
+    || now - lastResponseAt < 2000) return true;
+  const server = Object.fromEntries(Object.entries(cart).map(([key, { value }]) => [key, value]));
+  return (!rendered || renderedCartMismatches(rendered, server).length === 0)
+    && (now - lastInputAt < 2000 || renderedFormMismatches(form, server).length === 0);
 });
 
 // Signed-in customers check out without the guest email field.

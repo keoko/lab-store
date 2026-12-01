@@ -77,7 +77,9 @@ read must agree with those inputs before submission is permitted.
 
 After placement, a separate, uncached `guestOrderByToken` GraphQL query reads
 the saved order. The test compares email, both addresses (including country,
-region and telephone), shipping method, payment method code, and order number.
+region and telephone), shipping method, payment method code, the line items (SKU
+and quantity) and grand total shown in the summary at the click, and the order
+number.
 It does not use confirmation-screen text or the placement response as the data
 oracle. The guest token is used only to identify the order for readback.
 
@@ -85,7 +87,7 @@ oracle. The guest token is used only to identify the order for readback.
 paths beside the trace. An incomplete scenario or missing readback fails the
 runner even if the bounded Bombadil run otherwise exits successfully. No order
 retry, real payment, cancellation or deletion is performed. This initial case
-does not cover other shipping/payment methods, totals or fault injection.
+does not cover other shipping/payment methods, discounts, taxes or fault injection.
 
 ## Multi-run checkout fuzzing
 
@@ -184,10 +186,28 @@ these selections with the cart the server returns (any cart response counts):
   0) must match the cart's `grand_total` and selected shipping amount within five
   seconds. It compares the displayed total with `grand_total`, so stores that
   display totals excluding tax would need adjusting.
+- `placeOrderReflectsServer`: whenever Place order is visible and enabled, the
+  page must show exactly the server cart, with no grace window: each line's
+  SKU (parent or configured variant), quantity and row total (any of excluding or
+  including tax, before or after item discounts; struck-through prices are
+  ignored), with no missing or extra lines, and the subtotal (excluding, including
+  tax or after discount), shipping and total. Once no field has been edited for
+  two seconds, the guest email and every visible address form that passes client
+  validation must also equal the cart's email and addresses, field by field
+  (whitespace runs and null/empty are equivalent; region selects compare the
+  code). A form with an empty `aria-required` field is not judged, because the
+  drop-in blocks Place order until it is filled. A hidden billing form billed to shipping must match the shipping form.
+  It is judged only after GraphQL has been idle for two seconds, so drop-ins have
+  time to render the latest response, and only against values a cart response
+  on this page has reported. A field the server rejected without feedback
+  (see the findings below) also fails this property: Place order would submit
+  the previously saved value.
 
 A five-minute live campaign with free/flat-rate shipping and four offline payment
 methods clicked every method and found no mismatches (67 states with a saved
-payment method to compare, 383 summary states).
+payment method to compare, 383 summary states). A four-minute guest campaign
+judged the summary part of `placeOrderReflectsServer` in 37 states without
+violations.
 
 ### Registered customers and virtual carts
 
@@ -345,3 +365,16 @@ Reproduction against a live backend is best-effort, not deterministic.
 - Once in a 30-minute campaign, the checkout form did not render for about
   36 seconds (HTTP 200, no console errors). Not reproduced on replay; the new
   `diagnostics` fields are intended to classify the next occurrence.
+- `placeOrderReflectsServer` (4-minute guest campaign, 2 of 4 runs): after the
+  server rejects an edit, the page keeps showing the rejected value and Place
+  order stays enabled, so clicking it would order with the previously saved
+  value. Seen for a 65-character email local part (the cart kept
+  `bombadil-checkout@example.invalid` while the field showed the new address,
+  even though a generic error was displayed) and for whitespace-only city and
+  street (the cart kept `Café` and `100 Test Street`, with no error shown).
+- Code reading, not observed: address edits keep Place order disabled until saved
+  (`isSetAddressRequestPending` is set before the debounce), but the guest email
+  is saved after a debounce with no pending flag. Clicking Place order blurs the
+  field, which starts `setGuestEmailOnCart` without awaiting it, so the order
+  mutation races the email save. `placeOrderReflectsServer` waits two seconds
+  after the last edit and does not cover this window.

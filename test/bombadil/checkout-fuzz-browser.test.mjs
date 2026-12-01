@@ -18,7 +18,7 @@ const phoneRejection = 'The shipping address contains invalid data: Invalid Phon
 // with `graphql` (an array is served in order, repeating the last), then runs
 // `afterResponse` in the page. Returns the exit code and violations.
 async function runProbeFixture(context, {
-  graphql, markup = '', afterResponse = '', properties,
+  graphql, markup = '', afterResponse = '', properties, path = '/',
   requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
 }) {
   const parent = new URL('.bombadil/', root);
@@ -61,7 +61,7 @@ async function runProbeFixture(context, {
   const result = await new Promise((resolve) => {
     const child = spawn(binary, [
       'browser', 'test', '--headless', '--time-limit', timeLimit, '--output-path', trace,
-      `http://127.0.0.1:${server.address().port}/`, spec,
+      `http://127.0.0.1:${server.address().port}${path}`, spec,
     ]);
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
@@ -349,6 +349,115 @@ test('a stale order summary fails only the summary property', {
   });
   assert.equal(result.code, 2, result.output);
   assert.deepEqual(result.violations, ['summaryMatchesServer']);
+});
+
+// The server cart has two ADB150 at $20, flat rate ($15), a $35 total and the synthetic
+// address on 100 Test Street; the page shows `quantity` of them and `street` on a checkout
+// whose Place order button is enabled or not.
+async function checkRenderedCart(context, {
+  quantity, street = '100 Test Street', buttonDisabled = false,
+}) {
+  const address = {
+    firstname: 'Bombadil',
+    lastname: 'Test',
+    street: ['100 Test Street'],
+    city: 'Austin',
+    postcode: '78758',
+    telephone: '2025550100',
+    country: { code: 'US' },
+    region: { code: 'TX', label: 'Texas' },
+  };
+  const input = (id, value) => `<input id="shipping_${id}" value="${value}" aria-required="true">`;
+  const money = (value) => ({ value, currency: 'USD' });
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    requestBody: 'query GUEST_CART_QUERY { x }',
+    graphql: {
+      data: {
+        cart: {
+          prices: { grand_total: money(35), subtotal_excluding_tax: money(20) },
+          itemsV2: {
+            items: [{
+              quantity: 2,
+              product: { sku: 'ADB150' },
+              prices: { row_total: money(20), total_item_discount: money(0) },
+            }],
+          },
+          email: 'bombadil@example.invalid',
+          shipping_addresses: [{
+            ...address,
+            selected_shipping_method: {
+              carrier_code: 'flatrate', method_code: 'flatrate', amount: money(15),
+            },
+          }],
+        },
+      },
+    },
+    markup: `<div class="checkout__cart-summary"><div data-testid="cart-list">
+        <div class="dropin-cart-item">
+          <span data-testid="cart-list-item-sku">ADB150</span>
+          <strong class="dropin-cart-item__quantity__number">${quantity}</strong>
+          <div class="dropin-cart-item__row-total">
+            <span class="dropin-price dropin-price--strikethrough">$99.00</span>
+            <span class="dropin-price">$${quantity * 10}.00</span>
+          </div>
+        </div>
+      </div></div>
+      <div class="checkout__order-summary">
+        <span data-testid="subtotal">$${quantity * 10}.00</span>
+        <span class="checkout-estimate-shipping__price">$15.00</span>
+        <div class="cart-order-summary__total">Total $${quantity * 10 + 15}.00</div>
+      </div>
+      <input id="customer-email" value="bombadil@example.invalid">
+      <div class="checkout__shipping-form">
+        ${input('firstname', 'Bombadil')}${input('lastname', 'Test')}${input('street', street)}
+        ${input('city', 'Austin')}${input('postcode', '78758')}${input('telephone', '2025550100')}
+        <select id="shipping_country_code"><option value="US" selected>United States</option></select>
+        <select id="shipping_region"><option value="TX,57" selected>Texas</option></select>
+      </div>
+      <button class="checkout-place-order__button" ${buttonDisabled ? 'disabled' : ''}>Place order</button>`,
+    properties: ['placeOrderReflectsServer'],
+  });
+  assert.ok(result.backend.some((value) => value?.cart?.items
+    && value.inFlight === 0 && value.now - value.lastResponseAt >= 2000), 'The property must be judged.');
+  return result;
+}
+
+test('a checkout that shows the server cart when Place order is usable passes', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkRenderedCart(context, { quantity: 2 });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('a stale line item and totals while Place order is usable fail', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkRenderedCart(context, { quantity: 1 });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['placeOrderReflectsServer']);
+});
+
+test('a valid address form the server did not save while Place order is usable fails', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkRenderedCart(context, { quantity: 2, street: '101 Test Street' });
+  assert.equal(result.code, 2, result.output);
+  assert.deepEqual(result.violations, ['placeOrderReflectsServer']);
+});
+
+test('an address form with an empty required field is not judged', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkRenderedCart(context, { quantity: 2, street: '' });
+  assert.equal(result.code, 0, result.output);
+});
+
+test('a stale checkout is not judged while Place order is disabled', {
+  timeout: 40000,
+}, async (context) => {
+  const result = await checkRenderedCart(context, { quantity: 1, buttonDisabled: true });
+  assert.equal(result.code, 0, result.output);
 });
 
 test('backend error without visible feedback fails only the feedback property', {

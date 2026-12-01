@@ -21,11 +21,18 @@ const intent = {
   shipping_value: 'flatrate - flatrate',
   shipping_method: 'Flat Rate - Fixed',
   payment_method: 'checkmo',
+  items: [{ sku: 'ADB150', quantity: 2 }, { sku: 'MH01-XS-Black', quantity: 1 }],
+  total: 45,
 };
 const order = {
   ...intent,
   number: 'synthetic-order',
   payment_methods: [{ type: 'checkmo' }],
+  items: [
+    { product_sku: 'MH01-XS-Black', quantity_ordered: 1 },
+    { product_sku: 'ADB150', quantity_ordered: 2 },
+  ],
+  total: { grand_total: { value: 45 } },
 };
 
 test('integrity mode requires explicit sandbox cart and order opt-ins', () => {
@@ -60,13 +67,18 @@ test('order comparison detects stale, missing and swapped address fields', () =>
   assert.ok(compareOrderToIntent(intent, { ...order, billing_address: null }, order.number).length);
 });
 
-test('order comparison independently checks email, shipping, payment and order identity', () => {
+test('order comparison independently checks email, shipping, payment, lines, total and order identity', () => {
   [
     [{ email: 'stale@example.invalid' }, 'email'],
     [{ shipping_method: 'Free Shipping' }, 'shipping_method'],
     [{ payment_methods: [{ type: 'banktransfer' }] }, 'payment_method'],
     [{ payment_methods: [] }, 'payment_method'],
     [{ number: 'another-order' }, 'number'],
+    [{ items: [order.items[0]] }, 'items'],
+    [{ items: [order.items[0], { product_sku: 'ADB150', quantity_ordered: 1 }] }, 'items'],
+    [{ items: [...order.items, { product_sku: 'EXTRA', quantity_ordered: 1 }] }, 'items'],
+    [{ total: { grand_total: { value: 40 } } }, 'total'],
+    [{ total: null }, 'total'],
   ].forEach(([change, field]) => {
     assert.deepEqual(compareOrderToIntent(intent, { ...order, ...change }, order.number), [field]);
   });

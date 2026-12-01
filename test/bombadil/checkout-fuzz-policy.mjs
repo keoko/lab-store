@@ -111,10 +111,52 @@ export function serverAddresses(body) {
   return null;
 }
 
+const amountValue = (money) => (typeof money?.value === 'number' ? money.value : null);
+
+// The comparable fields of a full cart address, or null for a partial one (the guest cart
+// query returns only country, region and postcode).
+function cartAddressFields(address) {
+  if (!address || typeof address !== 'object' || !('firstname' in address)) return null;
+  return {
+    firstname: address.firstname,
+    lastname: address.lastname,
+    company: address.company,
+    street: address.street,
+    city: address.city,
+    postcode: address.postcode,
+    telephone: address.telephone,
+    vat_id: address.vat_id,
+    country: address.country?.code,
+    regionCode: address.region?.code,
+    regionLabel: address.region?.label,
+  };
+}
+
+// A cart line as `{skus, quantity, rowTotals}`: the parent and variant SKUs, and every row
+// total the UI may show (excluding or including tax, before or after item discounts).
+// Null when the item carries no SKU, quantity or row total.
+function serverItem(item) {
+  const sku = item?.product?.sku;
+  const rowTotal = amountValue(item?.prices?.row_total);
+  if (typeof sku !== 'string' || typeof item.quantity !== 'number' || rowTotal === null) return null;
+  const withTax = amountValue(item.prices.row_total_including_tax);
+  const discount = amountValue(item.prices.total_item_discount) ?? 0;
+  const totals = [rowTotal, withTax].filter((value) => value !== null);
+  return {
+    skus: [sku, item.configured_variant?.sku].filter(Boolean),
+    quantity: item.quantity,
+    rowTotals: [...totals, ...totals.map((value) => value - discount)],
+  };
+}
+
 // Cart selections and total from a GraphQL body. Only fields present in the response are
 // returned: `isVirtual` is a boolean, `shipping` is `{code, amount}` ("carrier - method",
 // matching the radio value) or
-// null, `payment` is a method code or null, and `grandTotal` is a number or null.
+// null, `payment` is a method code or null, `grandTotal` is a number or null, `subtotal` is
+// the list of subtotals the UI may show, `items` is the list of cart lines (see
+// `serverItem`), reported only when every line is complete, `email` is the cart email or
+// null, and `shippingAddress`/`billingAddress` are full addresses (see `cartAddressFields`)
+// or null when the cart has none.
 export function serverCart(body) {
   const cart = {};
   const stack = [body?.data];
@@ -123,6 +165,28 @@ export function serverCart(body) {
     if (node && typeof node === 'object') {
       if (!('grandTotal' in cart) && node.prices && 'grand_total' in node.prices) {
         cart.grandTotal = node.prices.grand_total?.value ?? null;
+      }
+      if (!('subtotal' in cart) && node.prices && 'subtotal_excluding_tax' in node.prices) {
+        cart.subtotal = ['subtotal_excluding_tax', 'subtotal_including_tax',
+          'subtotal_with_discount_excluding_tax']
+          .map((key) => amountValue(node.prices[key])).filter((value) => value !== null);
+      }
+      if (!('items' in cart) && Array.isArray(node.itemsV2?.items)) {
+        const items = node.itemsV2.items.map(serverItem);
+        if (items.every(Boolean)) cart.items = items;
+      }
+      // Customer objects also have an email; only a cart's is the order's.
+      if (!('email' in cart) && 'email' in node
+        && ('is_virtual' in node || 'billing_address' in node || 'shipping_addresses' in node)) {
+        cart.email = node.email || null;
+      }
+      if (!('billingAddress' in cart) && 'billing_address' in node) {
+        const address = cartAddressFields(node.billing_address);
+        if (address || !node.billing_address) cart.billingAddress = address;
+      }
+      if (!('shippingAddress' in cart) && Array.isArray(node.shipping_addresses)) {
+        const address = cartAddressFields(node.shipping_addresses[0]);
+        if (address || !node.shipping_addresses.length) cart.shippingAddress = address;
       }
       if (!('isVirtual' in cart) && typeof node.is_virtual === 'boolean') {
         cart.isVirtual = node.is_virtual;
@@ -149,4 +213,59 @@ export function displayedAmount(text) {
   if (/\bfree\b/i.test(text)) return 0;
   const match = text.match(/(-?)[^\d-]*([\d,]+(?:\.\d+)?)/);
   return match ? Number(`${match[1]}${match[2].replace(/,/g, '')}`) : null;
+}
+
+const sameAmount = (shown, candidates) => shown !== null
+  && candidates.some((value) => typeof value === 'number' && Math.abs(shown - value) < 0.005);
+
+// What the shopper sees that differs from the server cart, as field names. `shown` has
+// `items` ([{sku, quantity, rowTotal}]), `subtotal`, `shipping` and `total` read from the
+// page; `server` is a `serverCart` result. A shown amount of null is a mismatch unless the
+// server does not report that value; shipping is not judged without a selected method.
+export function renderedCartMismatches(shown, server) {
+  const result = [];
+  if (server.items) {
+    const unmatched = [...shown.items];
+    server.items.forEach((item) => {
+      const index = unmatched.findIndex((line) => item.skus.includes(line.sku)
+        && line.quantity === item.quantity && sameAmount(line.rowTotal, item.rowTotals));
+      if (index === -1) result.push(`items.${item.skus.at(-1)}`);
+      else unmatched.splice(index, 1);
+    });
+    unmatched.forEach((line) => result.push(`items.${line.sku}`));
+  }
+  if (server.subtotal?.length && !sameAmount(shown.subtotal, server.subtotal)) result.push('subtotal');
+  const shipping = server.shipping?.amount;
+  if (typeof shipping === 'number' && !sameAmount(shown.shipping, [shipping])) result.push('shipping');
+  if (typeof server.grandTotal === 'number' && !sameAmount(shown.total, [server.grandTotal])) result.push('total');
+  return result;
+}
+
+const formText = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
+const streetLines = (street) => [street].flat().map(formText).filter(Boolean).join('\n');
+const formFields = ['firstname', 'lastname', 'company', 'city', 'postcode', 'telephone', 'vat_id', 'country'];
+
+// Form values the shopper sees that differ from the server cart, as field paths. `form` has
+// `email` ({value, valid}), `shipping` and `billing` (the visible address forms' values,
+// `regionIsCode` and `valid`, or null) and `billToShipping`; `server` is a `serverCart`
+// result. Forms failing client validation are not judged (Place order validates them), nor
+// is anything the server has not reported or has as null. A hidden billing form billed to
+// shipping must match the shipping form. Whitespace runs and null/"" are equivalent.
+export function renderedFormMismatches(form, server) {
+  const result = [];
+  if (form.email?.valid && typeof server.email === 'string'
+    && formText(form.email.value) !== formText(server.email)) result.push('email');
+  const judge = (kind, shown) => {
+    const saved = server[`${kind}Address`];
+    if (!shown?.valid || !saved) return;
+    formFields.forEach((field) => {
+      if (formText(shown[field]) !== formText(saved[field])) result.push(`${kind}.${field}`);
+    });
+    if (streetLines(shown.street) !== streetLines(saved.street)) result.push(`${kind}.street`);
+    const region = shown.regionIsCode ? saved.regionCode : saved.regionLabel;
+    if (formText(shown.region) !== formText(region)) result.push(`${kind}.region`);
+  };
+  judge('shipping', form.shipping);
+  judge('billing', form.billing ?? (form.billToShipping === true ? form.shipping : null));
+  return result;
 }

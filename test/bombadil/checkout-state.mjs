@@ -71,6 +71,10 @@ export function backendProbe(window) {
   const probe = {
     page: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
     inFlight: 0,
+    // When the latest GraphQL request settled, in page time.
+    lastResponseAt: 0,
+    // When the shopper last edited any field, in page time.
+    lastInputAt: 0,
     failed: [],
     backendErrors: [],
     lastAddressErrorAt: -1,
@@ -156,6 +160,7 @@ export function backendProbe(window) {
       throw error;
     } finally {
       probe.inFlight -= 1;
+      if (graphql) probe.lastResponseAt = window.performance.now();
     }
   };
   const poll = () => {
@@ -186,6 +191,9 @@ export function backendProbe(window) {
     const kind = ['shipping', 'billing'].find((name) => event.target === saveBox(name));
     if (kind) probe.saveBoxChangedAt[kind] = window.performance.now();
   }, true);
+  ['input', 'change'].forEach((type) => document.addEventListener(type, () => {
+    probe.lastInputAt = window.performance.now();
+  }, true));
   poll();
   window.setInterval(poll, 100);
   return probe;
