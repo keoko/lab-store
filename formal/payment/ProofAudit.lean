@@ -1,6 +1,7 @@
 import Payment.Proofs
 import Payment.Cart
 import Payment.Composed
+import Payment.Settlement
 
 #print axioms Payment.all_traces_safe
 #print axioms Payment.at_most_one_unaccounted_payment
@@ -23,3 +24,7 @@ import Payment.Composed
 #print axioms Payment.Composed.confirmed_implies_order
 #print axioms Payment.Composed.order_exists_blocks_new_payment
 #print axioms Payment.Composed.cart_inactive_resolves_unknown
+#print axioms Payment.Settlement.at_most_one_order
+#print axioms Payment.Settlement.authorize_mode_never_captures
+#print axioms Payment.Settlement.authorize_mode_hold_is_voidable
+#print axioms Payment.Settlement.stranded_capture_is_permanent

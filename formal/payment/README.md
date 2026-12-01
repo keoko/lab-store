@@ -141,8 +141,24 @@ cart), order no-effect evidence is not used, and crashes are excluded. It proves
 A concrete trace shows a retry rejected by the held mutex, followed by a retry
 answered with `CART_NOT_ACTIVE`. This replaces negative order reconciliation,
 which guests cannot perform, with a server-enforced guard. Each retry may still
-reach Payment Services authorization; whether repeated authorization of the same
-PayPal order is harmless is not modeled.
+reach Payment Services authorization; see `Payment/Settlement.lean` below.
+
+`Payment/Settlement.lean` models the payment effect of server-side `placeOrder`
+attempts on one cart and one PayPal order, in Authorize or Authorize and Capture
+mode. An attempt may fail after paying and release the mutex. A repeated payment
+operation gets PayPal's already-authorized/captured answer instead of a second
+effect; whether Payment Services then creates the order (`acceptsExisting`) is
+undocumented, so it is a parameter. It proves:
+
+- At most one order per cart in every configuration.
+- Authorize mode never captures, and an authorization left without an order can
+  be voided once no attempt is running (Adobe's auto-void).
+- In Authorize and Capture mode, if Payment Services rejects the already-captured
+  answer, a capture left without an order is **permanent**: no sequence of
+  retries creates the order or releases the funds.
+
+Concrete examples show the stranded capture, the same retry succeeding when
+`acceptsExisting` holds, and the Authorize-mode void.
 
 The accounting inequalities allow a new request after authoritative no-effect
 evidence. They do **not** mean "only one request ever" or independently prove
@@ -335,7 +351,7 @@ introspection), the pinned Adobe SDK v0.7.0, and public documentation/source.
 | `reconcile-order-no-effect` | An active cart is not proof of no order: a request may still be in flight. [`guestOrder`](https://developer.adobe.com/commerce/webapi/graphql/schema/orders/queries/guest-order) needs the order number a lost response withholds; only signed-in shoppers can list orders. Retrying `placeOrder` on the same cart avoids needing it (`Payment/Composed.lean`), under the per-cart mutex assumption. | Gap; bypassed by retry |
 | Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout#order-auto-voided-if-error). | Unknown; now modeled as a lookup |
 | Retry re-authorization | PayPal [documents](https://developer.paypal.com/api/rest/integration/orders-api/troubleshooting/) `ORDER_ALREADY_AUTHORIZED` / `ORDER_ALREADY_CAPTURED` for a repeated operation: an existing effect, not a second hold. Whether Payment Services relies on this or on `PayPal-Request-Id` is unverified. | Documented for PayPal only |
-| Charge without order | Adobe auto-voids an authorization without a Commerce order **only in Authorize mode**. In Authorize and Capture mode, no automatic refund for a capture without an order is documented. | **Gap** (not modeled) |
+| Charge without order | Adobe auto-voids an authorization without a Commerce order **only in Authorize mode**. In Authorize and Capture mode, no automatic refund for a capture without an order is documented. `Payment/Settlement.lean` shows retries cannot recover unless Payment Services accepts an existing capture. | **Gap**; modeled |
 
 `payment-valid` / `payment-voided` mapping, using PayPal Orders v2
 [order](https://github.com/paypal/PayPal-Java-Server-SDK/blob/main/doc/models/order-status.md),
@@ -383,16 +399,23 @@ orders or payment orders. The default automated test suite stays fully offline.
 
 There is no production guard, retry policy, reconciliation endpoint, or
 idempotency-key implementation here. The provider contract has been partially
-validated above; a production guard still needs Payment Services confirmation
-that a retried `placeOrder` relies on PayPal's already-authorized/captured
-semantics, a compensation path for a capture without an order (Authorize and
-Capture mode), an authoritative basis for `payment-voided`,
-and further investigation of valid-card UI reachability and teardown semantics. The regression cases are intentionally characterizations,
+validated above. A production guard still needs:
+
+- Payment Services confirmation that a retried `placeOrder` relies on PayPal's
+  already-authorized/captured semantics, and whether it then creates the order
+  (`acceptsExisting`).
+- A compensation path for a capture without an order in Authorize and Capture mode.
+- An authoritative basis for `payment-voided`.
+- Further investigation of valid-card UI reachability and teardown semantics.
+
+The regression cases are intentionally characterizations,
 not shipped fixes or proof that these contracts currently hold.
 
 Cart/amount changes, hosted-field validation internals, authentication/3DS,
-general cancel/unmount guarantees, multiple tabs/devices, persistence across reloads,
-authorization/capture/refund, and webhook protocols are out of scope. There is
+general cancel/unmount guarantees, client state across tabs/devices or reloads
+(server-side concurrent `placeOrder` is covered by `Payment/Cart.lean`),
+refunds, PayPal-side authorization/capture internals, and webhook protocols are out of
+scope; `Payment/Settlement.lean` treats authorization and capture abstractly. There is
 no liveness proof: unknown outcomes may remain unknown indefinitely.
 
 All experiment files are excluded from EDS delivery through `.hlxignore`.
