@@ -243,7 +243,7 @@ export const productPageExploration = weighted([
   [6, actions(() => (idle() ? optionChoices() : []))],
   [2, actions(() => (idle() && !pdp.current.quantityFocused ? [focusQuantity()] : []))],
   [4, actions(() => (idle() && pdp.current.quantityFocused
-    ? [...['1', '2', '3'].map((text) => ({ TypeText: { text } })), { PressKey: { code: 9 } }]
+    ? [{ TypeText: { text: { Regexp: '[1-3]' } } }, { PressKey: { code: 9 } }]
     : []))],
   [2, actions(() => (idle() ? quantityControls.current.map((Click) => ({ Click })) : []))],
   [5, actions(() => (idle() ? [addToCart('none')] : []))],
