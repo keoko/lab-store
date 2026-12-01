@@ -96,7 +96,7 @@ async function run() {
   } else {
     console.info(`Inspect: npx --no-install bombadil browser inspect "${trace}"`);
   }
-  if (options.verifyOrderData) {
+  const lastSnapshot = async (snapshotName) => {
     const inspection = await promisify(execFile)(
       fileURLToPath(new URL('node_modules/.bin/bombadil', root)),
       ['trace', trace, '--json'],
@@ -104,8 +104,35 @@ async function run() {
     );
     const snapshots = inspection.stdout.trim().split('\n').filter(Boolean)
       .flatMap((line) => JSON.parse(line).metadata.snapshots)
-      .filter((snapshot) => snapshot.name === 'checkoutIntegrity');
-    const result = snapshots.at(-1)?.value || { status: 'incomplete' };
+      .filter((snapshot) => snapshot.name === snapshotName);
+    return snapshots.at(-1)?.value;
+  };
+  if (options.scope === 'pdp') {
+    const checks = await lastSnapshot('pdpCartChecks') || {};
+    await writeFile(new URL('pdp-cart.json', directory), `${JSON.stringify(checks, null, 2)}\n`);
+    console.info(`Add to Cart checks: ${checks.checks || 0} (${checks.added || 0} added, `
+      + `${checks.rejected || 0} rejected with an alert, ${checks.disabled || 0} with the button disabled, `
+      + `${checks.inconclusive || 0} inconclusive).`);
+    if (options.faults) {
+      const faults = Object.entries(checks.faults || {}).map(([kind, count]) => `${kind} ${count}`);
+      console.info(`Injected faults: ${faults.join(', ') || 'none'}.`);
+    }
+    if (checks.failure) {
+      console.error(`Cart differs from the shown selection: ${checks.failure.differences.join(', ')}; see pdp-cart.json.`);
+      process.exitCode = code || 2;
+    }
+    if (checks.cacheFailure) {
+      const { fault, differences } = checks.cacheFailure;
+      console.error(`Cart cache never matched the backend after an add${fault ? ` with ${fault}` : ''}: ${differences.join(', ')}; see pdp-cart.json.`);
+      process.exitCode = code || 2;
+    }
+    if (!checks.failure && !checks.cacheFailure && !checks.added) {
+      console.error('No add to cart was verified; the run proves nothing about added lines.');
+      process.exitCode = code || 1;
+    }
+  }
+  if (options.verifyOrderData) {
+    const result = await lastSnapshot('checkoutIntegrity') || { status: 'incomplete' };
     await writeFile(new URL('integrity.json', directory), `${JSON.stringify(result, null, 2)}\n`);
     if (result.status !== 'passed') {
       console.error(`Order integrity ${result.status || 'incomplete'}: ${result.error || 'No completed independent readback.'}`);

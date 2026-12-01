@@ -40,6 +40,62 @@ Console-error filtering, readiness, cart-cache and badge properties still apply.
 The original multi-page pilot remains available with the default
 `--scope storefront`.
 
+## Product page add-to-cart integrity
+
+```sh
+npm run test:bombadil -- --scope pdp --allow-cart --time-limit 3m
+```
+
+This stays on the configurable test product `/products/bombadil-test-tee/bombadil-tee`
+(SKU `BOMBADIL-TEE`: Color Red/Blue × Size S/M/L, $20 each, `BOMBADIL-TEE-Blue-L`
+at quantity 0; created in the sandbox admin). Bombadil picks enabled color and
+size options, edits the quantity with real key presses or the +/- buttons, opens
+shared variant links (`?optionsUIDs=`, the only way to reach Blue/L), reloads and
+clicks Add to Cart.
+
+Each Add to Cart click is checked against two fresh, uncached `cart` GraphQL reads
+taken just before and after it, not against the drop-in's cache:
+
+- `addToCartMatchesShownSelection`: with the button enabled and no error alert,
+  exactly one line changes. It must be `BOMBADIL-TEE` with the color and size
+  shown, grow by the quantity shown and cost the price shown. A disabled button or
+  an error alert must leave the cart unchanged. No line may disappear, and
+  Blue/L must never be in the cart.
+- `outOfStockSelectionCannotBeAdded`: while Blue/L is shown, Add to Cart is disabled.
+- `addToCartCheckCompletes`: each check finishes within 30 seconds.
+- `cartCacheMatchesBackendAfterAdd`: within 5 seconds of each check, the cart
+  drop-in cache (`DROPIN__CART__CART__DATA`, which drives the badge and mini cart)
+  holds the same variant SKUs, quantities and total as the fresh backend read.
+
+The check runs in the page under a sessionStorage lock, and only a wait action is
+offered until it finishes. The sandbox caps a guest cart at 3 items; later adds
+show "You have reached the maximum amount of items." and are checked as rejected
+adds. `pdp-cart.json` beside the trace records the counts and the first mismatch
+with both cart reads, plus the first stale cache. The runner fails if no add was
+verified.
+
+### Fault injection
+
+```sh
+npm run test:bombadil -- --scope pdp --allow-cart --faults --time-limit 3m
+```
+
+`--faults` adds `?bombadil-faults=1` to the start URL (variant links and reloads
+keep it), which also offers Add to Cart clicks with one fault injected into that
+click's `addProductsToCart` request by a one-shot `window.fetch` wrapper:
+
+| Fault | Effect | Expected |
+|---|---|---|
+| `delay` | response delayed 3 s | normal add |
+| `fail` | HTTP 500, request never sent | error alert, cart unchanged |
+| `offline` | `Failed to fetch`, request never sent | error alert, cart unchanged |
+| `lostResponse` | request applied, then `Failed to fetch` | error alert; cart unchanged or holding exactly the shown add |
+
+A failing fault with no alert is a `silentFailure`. Fault-free adds stay the most
+frequent. Manual probing found that after `lostResponse` the backend has the item
+but the cache and badge keep the old count, with no recovery without a reload, so
+expect `cartCacheMatchesBackendAfterAdd` to fail in this mode.
+
 ## Checkout-only exploration
 
 ```sh

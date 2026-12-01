@@ -1,7 +1,9 @@
 import { productPaths } from './policy.mjs';
+import { pdpProduct } from './pdp-cart-policy.mjs';
 
 export function selectSpecification(options) {
   if (options.fuzz) return 'checkout-fuzz-specification.mjs';
+  if (options.scope === 'pdp') return 'pdp-cart-specification.mjs';
   if (options.scope === 'checkout') {
     if (options.verifyOrderData) return 'checkout-integrity-specification.mjs';
     return options.allowOrder ? 'checkout-order-specification.mjs' : 'checkout-specification.mjs';
@@ -16,6 +18,7 @@ export function buildArguments(options, trace, specification) {
   const { origin } = new URL(options.url);
   let patterns = ['/search', '/cart', ...productPaths].map((path) => `${path}*`);
   if (options.scope === 'cart') patterns = ['/cart', '/cart?*'];
+  if (options.scope === 'pdp') patterns = [pdpProduct.path, `${pdpProduct.path}?*`];
   if (options.scope === 'checkout') {
     const paths = options.fuzz ? ['/cart', '/checkout'] : ['/cart', '/checkout', '/order-details'];
     patterns = paths.flatMap((path) => [path, `${path}?*`]);
@@ -24,6 +27,7 @@ export function buildArguments(options, trace, specification) {
   const start = new URL(options.url);
   if (options.customer === 'new') start.searchParams.set('bombadil-customer', 'new');
   if (options.sku && options.sku !== 'ADB150') start.searchParams.set('bombadil-sku', options.sku);
+  if (options.faults) start.searchParams.set('bombadil-faults', '1');
   return [
     'browser', options.fuzz ? 'fuzz' : 'test', '--headless',
     ...(options.verifyOrderData ? ['--exit-on-violation'] : []),

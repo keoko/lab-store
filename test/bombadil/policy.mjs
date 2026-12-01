@@ -1,3 +1,5 @@
+import { pdpProduct } from './pdp-cart-policy.mjs';
+
 export const productPaths = [
   '/products/youth-tee/ADB150',
   '/products/recycled-performance-hat/adb174',
@@ -19,6 +21,7 @@ export function isAllowedUrl(url, scope = 'storefront') {
   let paths = ['/search', '/cart', ...productPaths];
   if (scope === 'cart') paths = ['/cart'];
   if (scope === 'checkout') paths = ['/cart', '/checkout', '/order-details'];
+  if (scope === 'pdp') paths = [pdpProduct.path];
   return ['http:', 'https:'].includes(url.protocol)
     && ['localhost', '127.0.0.1'].includes(url.hostname)
     && !url.username && !url.password
@@ -57,6 +60,7 @@ export function parseOptions(args) {
     allowOrder: false,
     verifyOrderData: false,
     fuzz: false,
+    faults: false,
     runTimeLimit: '45s',
     customer: 'guest',
     sku: 'ADB150',
@@ -71,6 +75,8 @@ export function parseOptions(args) {
       options.verifyOrderData = true;
     } else if (arg === '--fuzz') {
       options.fuzz = true;
+    } else if (arg === '--faults') {
+      options.faults = true;
     } else {
       const names = {
         '--url': 'url',
@@ -90,11 +96,17 @@ export function parseOptions(args) {
       options[name] = args[index];
     }
   }
-  if (!['storefront', 'cart', 'checkout'].includes(options.scope)) {
-    throw new Error('--scope must be storefront, cart or checkout.');
+  if (!['storefront', 'cart', 'checkout', 'pdp'].includes(options.scope)) {
+    throw new Error('--scope must be storefront, cart, checkout or pdp.');
   }
   if (options.scope === 'checkout' && !options.allowCart) {
     throw new Error('Checkout exploration requires --allow-cart for guest setup.');
+  }
+  if (options.scope === 'pdp' && !options.allowCart) {
+    throw new Error('Product page exploration requires --allow-cart to add to a guest cart.');
+  }
+  if (options.faults && options.scope !== 'pdp') {
+    throw new Error('--faults requires --scope pdp --allow-cart.');
   }
   if (options.allowOrder && (options.scope !== 'checkout' || !options.allowCart)) {
     throw new Error('--allow-order requires --scope checkout --allow-cart.');
@@ -121,6 +133,8 @@ export function parseOptions(args) {
   if (!args.includes('--url')) {
     if (options.scope === 'cart' || options.scope === 'checkout') {
       options.url = 'http://localhost:3000/cart';
+    } else if (options.scope === 'pdp') {
+      options.url = `http://localhost:3000${pdpProduct.path}`;
     } else if (options.allowCart) {
       options.url = `http://localhost:3000${productPaths[0]}`;
     }
