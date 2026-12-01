@@ -13,28 +13,28 @@ HEGEL_SANDBOX=1 node --test test/hegel/*-sandbox.test.mjs test/hegel/cart-model.
 
 Sandbox tests are skipped unless `HEGEL_SANDBOX=1`, so CI only runs the in-memory suites. They use guest carts, and the sign-in tests create a throwaway `@example.com` customer that they delete afterwards.
 
-`todo` tests document known drop-in gaps. `todo-reporter.mjs` prints a GitHub Actions warning when one starts passing, so a drop-in upgrade that fixes a gap is noticed. `.github/workflows/dropin-canary.yaml` runs the suite weekly against the latest published drop-ins.
+Tests named `known gap (…)` document known drop-in gaps. They run in the default suite through `knownGap()` (`known-gap.mjs`), which passes only while the test fails on the assertion that shows the gap. It fails when the gap stops reproducing, so a drop-in upgrade that fixes a gap is noticed, and it rethrows any other error, so a broken harness can't pass as a known gap. Sandbox gaps are `todo` tests, and `todo-reporter.mjs` prints a GitHub Actions warning when one starts passing. `.github/workflows/dropin-canary.yaml` runs the suite weekly against the latest published drop-ins.
 
 ## How it works
 
 - `dropin-realm.mjs` loads an installed drop-in bundle into a fresh `node:vm` context for each test case, so queues, the event bus, cookies and storage start empty. The bundle's minified ESM chunks are rewritten into compiled-once `vm.Script`s, because `vm.SourceTextModule` leaks every realm, about 0.7 MB per test case. Drop-in events travel over a realm-local `BroadcastChannel`; tests `await deliverEvents()` before reading what listeners stored.
 - In `checkout-harness.mjs`, `createBackend()` is an in-memory Commerce GraphQL cart. Like Commerce, it executes top-level mutation fields serially and doesn't roll back earlier fields when a later one errors. It can inject network failures.
-- `checkout-addresses.test.mjs` runs a Hegel state machine that interleaves shipping and billing edits, bill-to-shipping toggles and faults. After settling, it checks two things: each call rejects if and only if its request failed, and the cart published on `checkout/updated` matches the backend.
+- `checkout-addresses.test.mjs` runs a Hegel state machine that interleaves shipping and billing edits, bill-to-shipping toggles and faults. Addresses include ones Commerce rejects; only a shipping address drawn while bill-to-shipping is on must be valid, because a rejection there hits the partial-commit gap. After settling, it checks two things: each call rejects if and only if its request failed, and the cart published on `checkout/updated` matches the backend.
 - `cart-harness.mjs` mounts the cart drop-in's listeners as a page does. `createCartBackend()` builds responses from a real sandbox cart (`fixtures/sandbox-cart.json`, ID scrubbed) and follows sandbox behavior: adds save valid items and report the rest in `user_errors`; a failed `updateCartItems` saves nothing; the cart has a total quantity limit. It can hold responses and release them in any order.
-- `cart.test.mjs` interleaves adds, quantity updates, option changes on a configurable product, coupon changes and removals. After settling, it checks that each call rejects if and only if one of its requests failed, that both the published `cart/data` cart and the persisted cart match the backend, and that the published coupons, discount and grand total match it.
+- `cart.test.mjs` interleaves adds, quantity updates, option changes on a configurable product, coupon changes and removals, with the sandbox's 3-unit cart limit. Adds and coupons over the limit are drawn and rejected as a whole; quantity updates and option changes are drawn only within the limit, because over it they hit the unsaved-quantity gap. After settling, it checks that each call rejects if and only if one of its requests failed, that both the published `cart/data` cart and the persisted cart match the backend, and that the published coupons, discount and grand total match it.
 - `sign-in.test.mjs` signs a guest in while cart changes are in flight. The backend models Commerce cart ownership (a customer token can't change a guest cart), `customerCart` and `mergeCarts`. After settling, it checks that the shopper's items were merged into the customer cart, no active guest cart with items is left behind, and the published cart matches it.
 - `sandbox.mjs` is a `fetch` for drop-ins that talks to the ACCS sandbox. It sends requests one at a time, so the commit order is known, and can hold real responses and deliver them in any order. `cart-sandbox.test.mjs` runs the cart properties against it and also compares row totals, subtotal and grand total with Commerce. `cart-checkout-sandbox.test.mjs` loads the cart and checkout drop-ins into one realm, as on the checkout page. It interleaves cart changes with shipping-address changes and checks that checkout shows the address and shipping rates Commerce has.
 - `cart-model.test.mjs` checks the cart model itself: it sends the same random add, update and coupon sequences to `createCartBackend()` and to the sandbox, and compares errors, response lines, stored lines and prices: applied coupons, per-line and cart discounts, and grand total. It uses `10-OFF`, a 10% coupon with no conditions created on the sandbox, and an ADB156 line at $0.75 so discounts need rounding. Commerce rounds each line's discount half up and sums the lines, matches codes case-insensitively and reports the stored code, and drops coupons when the cart empties. It checks coupon errors in order: more than one coupon, an empty cart, then unknown codes. `REPLACE` counts the codes as sent; `APPEND` counts the applied coupons plus the distinct codes sent (case-sensitive, so `10-OFF` and `10-off` together count as two) that aren't applied yet (case-insensitive).
 - `sign-in-sandbox.test.mjs` signs a real customer in with the guest cart on the sandbox.
 - Each suite has a sensitivity test that seeds a stale-publish bug into the bundle in memory and asserts that the property catches it.
 
-## Known gap: partial address commit (`todo`)
+## Known gap: partial address commit
 
 With bill-to-shipping on, `setShippingAddress` sends one mutation with both `setShippingAddressesOnCart` and `setBillingAddressOnCart(same_as_shipping: true)`. If Commerce rejects the shipping address (for example, `street: [""]`), it still commits billing as a copy of the previous shipping address. It returns that cart alongside `errors`, but the drop-in throws and never publishes it. Checkout then shows no billing address while the cart has one.
 
-Reproduced against the ACCS sandbox with a guest cart. The two `todo` tests document it and will start passing once the drop-in publishes or refetches the cart after partial errors.
+Reproduced against the ACCS sandbox with a guest cart. The two `known gap (partial address commit)` tests document it and will fail once the drop-in publishes or refetches the cart after partial errors.
 
-## Known cart gaps (`todo`)
+## Known cart gaps
 
 Reproduced against the ACCS sandbox with a guest cart, except the option change.
 
@@ -50,7 +50,7 @@ A Commerce quirk, not a drop-in gap: one add of 3 × A and 3 × B to an empty ca
 
 A sandbox quirk, not a drop-in gap: `applyCouponsToCart(input: { coupon_codes: [], type: REPLACE })` sometimes fails with `Internal server error`, while `APPEND` succeeds. It happens on an empty cart and on carts over the quantity cap, such as ADB150 × 3 with another line, with or without a coupon applied, but not on ADB174 × 3 with ADB150 × 2. The cart's `Coupons` container sends this call when the last coupon is removed. The model doesn't reproduce it, and `cart-model.test.mjs` doesn't send it.
 
-## Known sign-in gaps (`todo`)
+## Known sign-in gaps
 
 Both reproduced on the sandbox with a throwaway customer. A sign-in without concurrent work merges correctly.
 

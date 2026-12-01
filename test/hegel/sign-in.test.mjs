@@ -6,6 +6,7 @@ import {
   SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
+import { knownGap } from './known-gap.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
@@ -107,11 +108,11 @@ test('the sign-in property detects a sign-in that skips the merge', async () => 
 // made before the drop-in switches to the customer cart is rejected as unauthorized, so the
 // drop-in resets the cart: the change resolves as if it succeeded, and the guest cart is
 // never merged.
-test('signing in while cart changes are in flight keeps the cart in sync', { todo: 'known drop-in gap: sign-in race' }, async () => {
-  await runSignInProperty({ concurrent: true });
+test('known gap (sign-in race): signing in while cart changes are in flight keeps the cart in sync', async () => {
+  await knownGap(() => runSignInProperty({ concurrent: true }), /reports fulfilled, backend failed$/);
 });
 
-test('adding a product right after signing in keeps the guest items', { todo: 'known drop-in gap: sign-in race' }, async () => {
+test('known gap (sign-in race): adding a product right after signing in keeps the guest items', () => knownGap(async () => {
   const backend = createCartBackend({ maxQuantity: 1000, customerLines: [{ sku: 'ADB150', quantity: 1 }] });
   const cart = await loadCart({ fetch: backend.fetch });
   await cart.addProductsToCart([{ sku: 'ADB174', quantity: 1 }]);
@@ -122,4 +123,4 @@ test('adding a product right after signing in keeps the guest items', { todo: 'k
   assert.notEqual(await added.catch(() => 'rejected'), null, 'the add either succeeds or reports an error');
   assert.equal(backend.carts.get('cart-1').active, false, 'the guest cart is merged');
   assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromBackend(backend), 'the cart shows the customer cart');
-});
+}, /^the add either succeeds or reports an error$/));

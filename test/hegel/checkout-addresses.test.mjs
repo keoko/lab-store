@@ -5,6 +5,7 @@ import * as gs from '@hegeldev/hegel/generators';
 import {
   addressFromInput, addressFromModel, createBackend, loadCheckout, validationError,
 } from './checkout-harness.mjs';
+import { knownGap } from './known-gap.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
@@ -51,7 +52,9 @@ function settledCheck(state) {
   }, 'published checkout addresses match the backend cart');
 }
 
-function addressMachine({ addresses, faults }) {
+// With bill-to-shipping on, a rejected shipping address partially commits (a known gap), so
+// unless `partialCommits` only accepted shipping addresses are drawn then.
+function addressMachine({ faults, partialCommits }) {
   const enqueue = (tc, state, label, call) => {
     state.backend.faults.push(tc.draw(gs.sampledFrom(faults), 'fault'));
     const entry = { label };
@@ -64,16 +67,18 @@ function addressMachine({ addresses, faults }) {
   return {
     rules: {
       editShipping: (tc, state) => {
+        const addresses = state.billToShipping && !partialCommits ? acceptedAddress : address;
         const input = tc.draw(addresses, 'shipping');
         enqueue(tc, state, 'setShippingAddress', () => state.checkout.setShippingAddress({ address: input }));
       },
       editBilling: (tc, state) => {
         const sameAsShipping = tc.draw(gs.booleans(), 'sameAsShipping');
-        const input = sameAsShipping ? { sameAsShipping } : { address: tc.draw(addresses, 'billing') };
+        const input = sameAsShipping ? { sameAsShipping } : { address: tc.draw(address, 'billing') };
         enqueue(tc, state, 'setBillingAddress', () => state.checkout.setBillingAddress(input));
       },
       toggleBillToShipping: (tc, state) => {
-        state.checkout.setBillToShipping(tc.draw(gs.booleans(), 'billToShipping'));
+        state.billToShipping = tc.draw(gs.booleans(), 'billToShipping');
+        state.checkout.setBillToShipping(state.billToShipping);
       },
       settle: async (_tc, state) => {
         await Promise.all(state.pending);
@@ -85,39 +90,44 @@ function addressMachine({ addresses, faults }) {
 }
 
 async function runAddressProperty({
-  addresses, faults, mutate, testCases = settings.testCases,
+  faults, mutate, partialCommits = false, testCases = settings.testCases,
 }) {
   await hegel.testAsync(async (tc) => {
     const backend = createBackend();
     const checkout = await loadCheckout({ fetch: backend.fetch, mutate });
+    const billToShipping = tc.draw(gs.booleans(), 'billToShipping');
+    checkout.setBillToShipping(billToShipping);
     const state = {
-      backend, calls: [], pending: [], checkout,
+      backend, calls: [], pending: [], checkout, billToShipping,
     };
-    const machine = addressMachine({ addresses, faults });
+    const machine = addressMachine({ faults, partialCommits });
     await hegel.stateful.runAsync(tc, machine, state, { stepCount: 20 });
     await Promise.all(state.pending);
     settledCheck(state);
   }, { ...settings, testCases });
 }
 
-test('checkout publishes the backend address state after accepted edits, toggles and network failures', async () => {
-  await runAddressProperty({ addresses: acceptedAddress, faults: ['none', 'network-before-commit'] });
+test('checkout publishes the backend address state after edits, toggles and network failures', async () => {
+  await runAddressProperty({ faults: ['none', 'network-before-commit'] });
 });
 
 test('the address property detects a queue that publishes a stale successful response', async () => {
   const staleQueue = (url, text) => (url.pathname.endsWith('/storefront-checkout/api.js')
     ? text.replace('o.resolve(a),n=a', 'o.resolve(a),n=n??a')
     : text);
-  await assert.rejects(runAddressProperty({ addresses: acceptedAddress, faults: ['none'], mutate: staleQueue }), assert.AssertionError);
+  await assert.rejects(runAddressProperty({ faults: ['none'], mutate: staleQueue }), assert.AssertionError);
 });
 
 // Confirmed against the sandbox: with bill-to-shipping on, a rejected shipping address still
 // commits `same_as_shipping` billing in the same request, but checkout publishes nothing.
-test('checkout publishes the backend address state after rejected shipping addresses', { todo: 'known drop-in gap: partial address commit' }, async () => {
-  await runAddressProperty({ addresses: address, faults: ['none'], testCases: 1000 });
+test('known gap (partial address commit): checkout publishes the backend address state after rejected shipping addresses with bill-to-shipping', async () => {
+  await knownGap(
+    () => runAddressProperty({ faults: ['none'], partialCommits: true, testCases: 1000 }),
+    /^published checkout addresses match the backend cart$/,
+  );
 });
 
-test('a rejected shipping address with bill-to-shipping keeps checkout in sync', { todo: 'known drop-in gap: partial address commit' }, async () => {
+test('known gap (partial address commit): a rejected shipping address with bill-to-shipping keeps checkout in sync', () => knownGap(async () => {
   const backend = createBackend();
   const checkout = await loadCheckout({ fetch: backend.fetch });
   const valid = {
@@ -130,7 +140,7 @@ test('a rejected shipping address with bill-to-shipping keeps checkout in sync',
   const committedBilling = addressFromInput(backend.cart.billing);
   assert.deepEqual(committedBilling, addressFromInput(backend.cart.shipping), 'Commerce still copies shipping to billing');
   assert.deepEqual(addressFromModel(checkout.publishedCart().billingAddress), committedBilling, 'checkout shows the committed billing');
-});
+}, /^checkout shows the committed billing$/));
 
 test('resaving the published shipping address preserves the backend address', async () => {
   await hegel.testAsync(async (tc) => {
