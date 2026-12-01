@@ -70,7 +70,8 @@ taken just before and after it, not against the drop-in's cache:
 The check runs in the page under a sessionStorage lock, and only a wait action is
 offered until it finishes. The sandbox caps a guest cart at 3 items; later adds
 show "You have reached the maximum amount of items." and are checked as rejected
-adds. `pdp-cart.json` beside the trace records the counts and the first mismatch
+adds. Once the cart holds 2 or more items, an `emptyCartNearCap` action removes
+every line through the cart drop-in so later adds can succeed again. `pdp-cart.json` beside the trace records the counts and the first mismatch
 with both cart reads, plus the first stale cache. The runner fails if no add was
 verified.
 

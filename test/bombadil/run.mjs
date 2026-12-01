@@ -112,7 +112,7 @@ async function run() {
     await writeFile(new URL('pdp-cart.json', directory), `${JSON.stringify(checks, null, 2)}\n`);
     console.info(`Add to Cart checks: ${checks.checks || 0} (${checks.added || 0} added, `
       + `${checks.rejected || 0} rejected with an alert, ${checks.disabled || 0} with the button disabled, `
-      + `${checks.inconclusive || 0} inconclusive).`);
+      + `${checks.inconclusive || 0} inconclusive); cart emptied ${checks.emptied || 0} time(s).`);
     if (options.faults) {
       const faults = Object.entries(checks.faults || {}).map(([kind, count]) => `${kind} ${count}`);
       console.info(`Injected faults: ${faults.join(', ') || 'none'}.`);

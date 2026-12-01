@@ -181,6 +181,7 @@ const addToCart = registerCustomAction('addShownSelectionToCart', async (documen
     }
     const report = read();
     report.checks = (report.checks || 0) + 1;
+    report.cartTotal = after?.total_quantity ?? 0;
     if (shown.buttonDisabled) report.disabled = (report.disabled || 0) + 1;
     else if (alert) report.rejected = (report.rejected || 0) + 1;
     else report.added = (report.added || 0) + 1;
@@ -219,6 +220,47 @@ const addToCart = registerCustomAction('addShownSelectionToCart', async (documen
   await pause(200);
 });
 
+// The sandbox caps a guest cart at 3 items, so without this every add after the third is a
+// rejected add. Removes every line through the cart drop-in, as the cart page does.
+const emptyCart = registerCustomAction('emptyCartNearCap', async (document, window) => {
+  const read = () => JSON.parse(window.sessionStorage.getItem(reportKey) || '{}');
+  const write = (report) => window.sessionStorage.setItem(reportKey, JSON.stringify(report));
+  const started = read();
+  if (started.pending) return;
+  write({ ...started, pending: Date.now() });
+  const empty = async () => {
+    const { fetchGraphQl, updateProductsFromCart } = await import(
+      `${window.location.origin}/scripts/__dropins__/storefront-cart/api.js`
+    );
+    const id = document.cookie.match(/(?:^|;\s*)DROPIN__CART__CART-ID=([^;]+)/)?.[1];
+    const fetchCart = async () => {
+      const response = await fetchGraphQl(pdpCartQuery, {
+        method: 'POST', cache: 'no-store', variables: { id: decodeURIComponent(id) },
+      });
+      if (response.errors?.length || !response.data?.cart) throw new Error('Fresh cart read failed.');
+      return response.data.cart;
+    };
+    const lines = id ? (await fetchCart()).itemsV2.items : [];
+    if (lines.length) {
+      await updateProductsFromCart(lines.map((line) => ({ uid: line.uid, quantity: 0 })));
+    }
+    const after = id ? await fetchCart() : null;
+    const report = read();
+    report.emptied = (report.emptied || 0) + 1;
+    report.cartTotal = after?.total_quantity ?? 0;
+    if (report.cartTotal) report.lastError = 'Cart still has items after emptying it.';
+    delete report.pending;
+    write(report);
+  };
+  empty().catch((error) => {
+    const report = read();
+    report.lastError = error.message;
+    delete report.pending;
+    write(report);
+  });
+  await new Promise((resolve) => { window.setTimeout(resolve, 200); });
+});
+
 const wait = registerCustomAction('waitForAddToCartCheck', async (_document, window) => {
   await new Promise((resolve) => { window.setTimeout(resolve, 500); });
 });
@@ -254,6 +296,7 @@ export const productPageExploration = weighted([
     const [first, second] = pdp.current.links;
     return first.flatMap((a) => second.map((b) => openVariant([a, b])));
   })],
+  [6, actions(() => (idle() && pdpCartChecks.current.cartTotal >= 2 ? [emptyCart()] : []))],
   [1, reload.when(canNavigate)],
   [2, actions(() => (pdpCartChecks.current.pending || !pdp.current.ready ? [wait()] : []))],
 ]);
