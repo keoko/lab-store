@@ -1,0 +1,310 @@
+# Payment protocol: local Lean experiment
+
+This garage-week experiment specifies a conservative payment/order submission
+policy in Lean 4 and compares selected behaviors with the storefront's existing
+checkout callback and installed Payment Services drop-in. The default tests are
+fully offline. An opt-in suite executes a hash-pinned external Adobe SDK against
+synthetic GraphQL and PayPal boundaries; a separate browser probe contacts the
+configured store with financial operations blocked. No Antithesis product is
+required, and production checkout code is unchanged.
+
+## Run
+
+Use Node.js 22+ and the Lean version pinned in `lean-toolchain`. With
+[Lean installed](https://lean-lang.org/install/), Lake selects that version.
+An optional worktree-local toolchain at `.toolchain/bin/` takes precedence; this
+worktree already has that toolchain installed.
+
+```sh
+cd formal/payment
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+npm run lint
+npm run demo
+npm run test:dropin
+```
+
+Optional external-SDK characterization:
+
+```sh
+npm run test:sdk
+```
+
+This downloads the reviewed Adobe SDK if absent, verifies its SHA-256, and caches
+it in ignored `.artifacts/`. The cases then run without Commerce or PayPal network
+access. Changed SDK bytes fail closed until the new source is reviewed.
+
+`npm test` builds all proofs and the native reference executable, prints the
+theorems' axiom dependencies, and runs Node/Hegel tests. The build treats Lean
+warnings, including unfinished `sorry` proofs, as errors. No Mathlib dependency
+is needed. The audited theorems use Lean's standard `propext` and, for arithmetic
+proofs, `Quot.sound`; no application-specific axioms are introduced.
+
+To send a synthetic trace directly to the reference executable:
+
+```sh
+printf '%s\n' '["submit","payment-timeout:1","submit"]' \
+  | .lake/build/bin/payment-model
+```
+
+Output contains the initial state and a state after every event. This trace
+remains `payment-unknown` with one payment request: retrying the button does not
+repeat the uncertain operation.
+
+## Protocol and assumptions
+
+The model covers **one logical checkout**, with a fixed cart and payment method:
+
+```text
+ready -> paying -> prepared -> ordering -> confirmed
+           |                       |
+     payment-unknown          order-unknown
+```
+
+`submit` and `place-order` emit requests only from `ready` and `prepared`,
+respectively. Request counters also serve as monotonically increasing IDs.
+All result/reconciliation events carry an ID; results for old IDs are ignored.
+Payment preparation success is not a claim that funds were captured or settled.
+
+The environment supplies:
+
+| Event | Required meaning |
+| --- | --- |
+| `payment-ok:N` / `order-ok:N` | Authoritative success for request N. May arrive after a timeout. |
+| `payment-timeout:N` / `order-timeout:N` | Outcome unknown, not evidence that the operation failed. |
+| `payment-no-effect:N` / `order-no-effect:N` | Definitive failure before any relevant side effect, not a generic exception. |
+| `reconcile-payment-ok:N` / `reconcile-order-ok:N` | Authoritative lookup confirms success while outcome is unknown. |
+| `reconcile-payment-no-effect:N` / `reconcile-order-no-effect:N` | Authoritative lookup guarantees no effect occurred or can still occur for N. |
+
+Only definitive no-effect evidence permits a new request. An order retry also
+assumes the existing payment preparation remains valid and reusable. These are
+**contracts to establish with the SDK/backend/provider**, not guarantees inferred
+from an HTTP status or implemented by this experiment. Consistent, truthful
+reconciliation is assumed; a stale "not found" response is insufficient.
+
+An unrecognized event name or malformed request ID fails the executable.
+A recognized event that is not enabled in the current state is a no-op.
+
+## What is proved
+
+`Payment/Proofs.lean` establishes an inductive invariant for **every finite event
+trace**, not just the generated examples:
+
+- Payment requests never exceed definitive payment no-effects plus one.
+- Order requests never exceed definitive order no-effects plus one.
+- An unaccounted order request requires successful payment preparation.
+- Repeated submit/order events are idempotent while processing the same attempt.
+- Unknown payment/order outcomes block resubmission.
+- Stale success IDs cannot complete a newer request.
+- Confirmation is terminal for this logical checkout.
+
+The accounting inequalities allow a new request after authoritative no-effect
+evidence. They do **not** mean "only one request ever" or independently prove
+"at most one charge." Translating request accounting into financial side-effect
+safety needs the external contracts above, plus provider/backend guarantees.
+
+`Payment/Scenarios.lean` exercises concrete traces and proves a counterexample
+for a weakened policy: resetting to `ready` on a payment timeout permits another
+unaccounted payment request.
+
+## Connection to the implementation
+
+The relevant integration is
+`blocks/commerce-checkout/commerce-checkout.js`: its hosted-card path awaits
+`submitCreditCard()` and then calls `orderApi.placeOrder(cartId)`.
+
+`test/harness.mjs` extracts and evaluates the **actual two callback declarations**
+in an isolated Node VM, replacing payment/order APIs and spinner utilities with
+fakes. Extraction fails if the source markers change. It does not mount checkout,
+execute the installed SDK, or exercise the place-order component's own guards.
+
+Hegel generates single-attempt outcomes and waiting schedules. These cases agree
+with the Lean executable's request counts: order placement waits for successful
+preparation; validation aborts place no order; an unknown error propagates.
+Another generated test checks the JSON trace adapter against the proved
+accounting invariant. This is a bounded implementation comparison, **not a
+refinement proof of the JavaScript**.
+
+The original callback-only characterization tests deliberately expose differences
+from the reference policy:
+
+1. Invoking the callback twice before preparation resolves invokes payment twice.
+2. Retrying after a simulated lost payment response invokes payment again.
+3. Retrying after a simulated lost order response repeats payment and order calls.
+
+These are synthetic callback-level witnesses, **not demonstrated duplicate
+charges/orders or proof that shoppers can reach these sequences**. UI guards,
+SDK single-flight behavior, and server idempotency may prevent or absorb them.
+The tests characterize the current source, so a future guard can legitimately
+require updating these expectations.
+
+### Real drop-in boundary
+
+`test/dropin-harness.mjs` moves the simulated boundary outward. It executes the
+unmodified vendored Payment Services API, initializer, rendered `CreditCard`
+container, render provider, localization, event bus and Preact modules in a fresh
+JSDOM realm. Only the external `window.PaymentServicesSDK` is replaced within
+that payment path. Native BroadcastChannels are namespaced per realm for
+isolation; JSDOM supplies the browser DOM. No private form-registration function,
+source rewrite, or replacement of `submitCreditCard()` is used in this layer.
+
+The fake external SDK supplies availability, field-validation state, render and
+teardown handles, submission promises, and success/error callbacks. Network
+access through fetch, XHR, WebSocket, beacon and resource loading is blocked.
+The checkout callback is still extracted as above; its order API and spinner
+remain faked, so this is not a full checkout UI or order-drop-in test.
+
+`test/dropin.test.mjs` establishes:
+
+- Initialization, mounted-form, validation and selected-method guards execute in
+  the real API. Invalid fields are focused without SDK submission.
+- The real form waits for both the SDK submission promise and its success
+  callback; transport completion alone does not release order placement.
+- Unmount tears down hosted fields and unregisters the active form.
+- Overlapping real API calls reach the fake SDK twice. Under this simulated
+  acceptance, the first caller remains pending after both success callbacks.
+- After a rejected SDK submission promise, another call can reach the SDK again.
+  A late success callback from the first request can resolve the newer caller's
+  shared completion reference once its transport promise resolves.
+- Retrying the checkout callback after a lost order response repeats real
+  payment preparation and the faked order request.
+
+The overlap/late-callback cases are **adversarial external SDK schedules**, not
+proof that the real SDK exposes those schedules. They show which guarantees
+the drop-in does not independently enforce. The additional evidence below narrows
+which schedules are plausible. `npm run demo` exercises the real drop-in retry
+witness, not a financial transaction.
+
+### Actual Adobe SDK, modeled PayPal boundary
+
+`test/real-sdk-harness.mjs` executes the unmodified external Adobe SDK together
+with the real drop-in. Only Commerce GraphQL and PayPal HostedFields are
+simulated in this layer. The SDK bundle is not committed.
+
+- Source: `https://payments-sdk.live.commerce-payment-services.com/v0/7/PaymentSDK.js?v=0.7.0`
+- SHA-256: `c63ac912f6b8e89cd97932ba6381a048f8e780c4dd7b444e2c20fd863ed03bd0`
+- Reviewed PayPal bootstrap: version `5.0.585`, downloaded from the `sdk_params`
+  returned by the configured store. Its source includes a per-rendered-instance
+  submission latch and the error `Hosted Fields payment is already in progress.`
+  before a second `createOrder` call. The served configuration uses sandbox
+  endpoints. This is not a backend idempotency or settlement guarantee.
+
+The Adobe SDK itself has no observed submission latch in the hosted-card class.
+On an ordinary provider rejection it awaits field teardown and re-render, then
+calls `onError`; it normally absorbs the provider exception in its own submission
+promise. Therefore a bare rejected promise followed by an arbitrary late success,
+as allowed by the earlier fake, is **not established as its ordinary contract**.
+The [drop-in function documentation](https://experienceleague.adobe.com/en/tools/commerce-storefront/dropins/payment-services/functions/)
+does not promise concurrent-call safety or backend idempotency.
+
+`test/sdk-cases.mjs` characterizes five schedules:
+
+1. Successful provider completion reaches the real drop-in through the real SDK.
+2. Provider rejection triggers teardown/re-render and localized rejection. A
+   caller retry emits another **mocked** `CreatePaymentOrder`; the model instead
+   remains unknown without authoritative no-effect evidence.
+3. A permissive provider admits both overlapping calls, leaving the first
+   drop-in caller pending. This permissive behavior is **not the reviewed PayPal
+   same-instance behavior**.
+4. With the reviewed PayPal latch represented at the provider boundary, the
+   second call is rejected before duplicate provider work, but the SDK tears down
+   the shared fields and the first drop-in completion reference is still lost.
+5. Conditionally, if an old provider operation can complete after teardown, a
+   re-rendered instance admits a new call and the old success can satisfy the new
+   completion reference, even if the new operation later fails.
+
+Cases 4 and 5 execute the actual Adobe SDK but not the actual PayPal submit/
+teardown implementation. In particular, completion of an old operation after
+teardown has **not** been established against the live provider. These are
+implementation witnesses under explicit provider assumptions, not demonstrated
+shopper-visible races, duplicate charges, or duplicate orders.
+
+### Real-browser reachability, without payment submission
+
+With an isolated AEM server running on port 3107 and Chrome installed:
+
+```sh
+aem up --port 3107 --no-open --no-livereload --no-stop-other \
+  --url https://main--lab-store--keoko.aem.page
+# In a separate terminal:
+cd formal/payment
+npm run probe:browser
+```
+
+The probe uses a separate headless browser context, the real storefront cart API,
+the core Commerce endpoint, and the real Adobe/PayPal scripts. It creates a guest
+cart with one `VA18-GO-NA` item if its saved cart is absent, selects hosted-card
+payment, and persists the selection through the real checkout API. It enters no
+card data. All three provider-hosted inputs load, and submitting empty fields
+rejects with `payment-services/credit-card-form-invalid` before any payment/order
+operation is attempted.
+
+Payment/order operations and all non-read-only PayPal/Braintree requests are
+blocked by browser routing; provider telemetry POSTs are consequently blocked
+too. Service workers are disabled. The probe checks the expected backend before
+starting. A checkout screenshot, report, and reusable synthetic guest-cart browser
+state stay in ignored `.artifacts/browser/`; do not publish those session files.
+
+Two guest carts were created during the investigation; subsequent probe runs
+reuse the saved second cart. No card data, payment orders, Commerce orders,
+authorizations, captures, or refunds were submitted. Valid-card double-click
+reachability and spinner-overlay behavior remain **unverified**. Programmatic
+API invocation is not evidence that a shopper can bypass the actual UI.
+
+### Reconciling the model with these results
+
+The evidence does not justify weakening the Lean policy or claiming JavaScript
+refinement. It identifies concrete obligations at the application/drop-in boundary:
+
+| Model obligation | Implementation evidence / missing contract |
+| --- | --- |
+| One active logical attempt | PayPal guards one field instance, not the whole checkout or a re-rendered instance. |
+| Result belongs to its request ID | The drop-in uses a shared mutable completion reference; callbacks carry no model request ID. |
+| Unknown outcome blocks retry | Generic SDK rejection supplies no authoritative no-effect/reconciliation result. |
+| Preparation precedes order | Actual callback and drop-in tests enforce waiting, but success is not capture/settlement. |
+
+Preflight validation failure occurs before a modeled payment request. An
+unclassified error after SDK submission must conservatively map to
+`payment-timeout:N`, not `payment-no-effect:N`; this event means "unknown outcome"
+even when the JavaScript surface reports an exception rather than a literal
+timeout. Only authoritative evidence can enable the latter event. A
+single-flight guard alone would not solve ambiguous retries across requests,
+reloads, or devices.
+
+### Products without Catalog Service
+
+`test/fixtures/products.json` records in-stock simple products discovered through
+the supplied store's **core Commerce GraphQL endpoint**, not Catalog Service.
+The offline cart uses `VA18-GO-NA` (Gold Cirque Earrings); alternatives are
+`VA16-GO-NA` and `VA13-GO-NA`. This is a synthetic cart published through the real
+event bus. The separately invoked browser probe creates a real guest cart.
+Stock and prices are snapshots.
+
+The offline initializer receives the configured `commerce-core-endpoint` and
+store view, but its fakes do not contact that backend. To rediscover current
+products with a separate, read-only request:
+
+```sh
+npm run products
+```
+
+This command reads `config.json`, queries the core endpoint, and prints up to
+three in-stock simple products. It neither writes fixtures nor creates carts,
+orders or payment orders. The default automated test suite stays fully offline.
+
+## Scope boundary
+
+There is no production guard, retry policy, reconciliation endpoint, or
+idempotency-key implementation here. Those should follow only after validating
+the provider contract and investigating valid-card UI reachability and teardown
+semantics further. The regression cases are intentionally characterizations,
+not shipped fixes or proof that these contracts currently hold.
+
+Cart/amount changes, hosted-field validation internals, authentication/3DS,
+general cancel/unmount guarantees, multiple tabs/devices, persistence across reloads,
+authorization/capture/refund, and webhook protocols are out of scope. There is
+no liveness proof: unknown outcomes may remain unknown indefinitely.
+
+All experiment files are excluded from EDS delivery through `.hlxignore`.
+Dependencies, downloaded SDKs, browser state, Lean builds and the optional local
+toolchain are gitignored.

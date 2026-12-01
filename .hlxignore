@@ -8,6 +8,7 @@ package.json
 package-lock.json
 test/*
 test/bombadil/
+formal/
 postinstall.js
 build.mjs
 cypress/

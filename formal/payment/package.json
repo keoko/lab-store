@@ -1,0 +1,23 @@
+{
+  "name": "storefront-payment-protocol-experiment",
+  "private": true,
+  "scripts": {
+    "build": "node tools.mjs",
+    "test": "npm run build && node --experimental-vm-modules --test --test-timeout=30000 test/*.test.mjs",
+    "test:dropin": "npm run build && node --experimental-vm-modules --test --test-timeout=15000 test/dropin.test.mjs",
+    "test:sdk": "npm run build && node sdk-source.mjs && node --experimental-vm-modules --test --test-timeout=15000 test/sdk-cases.mjs",
+    "probe:browser": "node browser-probe.mjs",
+    "lint": "eslint \"*.mjs\" \"test/*.mjs\"",
+    "demo": "npm run build && node --experimental-vm-modules test/demo.mjs",
+    "products": "node products.mjs"
+  },
+  "devDependencies": {
+    "@babel/eslint-parser": "7.29.9",
+    "@hegeldev/hegel": "0.6.2",
+    "eslint": "8.57.1",
+    "eslint-config-airbnb-base": "15.0.0",
+    "eslint-plugin-import": "2.32.0",
+    "jsdom": "26.1.0",
+    "playwright": "1.65.1"
+  }
+}
