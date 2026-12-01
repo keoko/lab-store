@@ -7,6 +7,7 @@ import {
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import { knownGap } from './known-gap.mjs';
+import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
@@ -39,24 +40,14 @@ const machine = {
   rules: {
     add: (tc, state) => {
       const sku = tc.draw(gs.sampledFrom(SKUS), 'sku');
-      const entry = { label: `addProductsToCart(${sku})` };
-      state.calls.push(entry);
-      state.cart.addProductsToCart([{ sku, quantity: 1 }]).then(
-        () => { entry.outcome = { status: 'fulfilled' }; },
-        (reason) => { entry.outcome = { status: 'rejected', reason }; },
-      );
+      track(state.calls, `addProductsToCart(${sku})`, state.cart.addProductsToCart([{ sku, quantity: 1 }]));
     },
     updateQuantity: (tc, state) => {
       const lines = state.cart.persistedCart()?.items ?? [];
       if (lines.length === 0) return;
       const { uid, sku } = tc.draw(gs.sampledFrom(lines), 'line');
       const quantity = tc.draw(gs.sampledFrom([0, 2]), 'quantity');
-      const entry = { label: `updateProductsFromCart(${sku}→${quantity})` };
-      state.calls.push(entry);
-      state.cart.updateProductsFromCart([{ uid, quantity }]).then(
-        () => { entry.outcome = { status: 'fulfilled' }; },
-        (reason) => { entry.outcome = { status: 'rejected', reason }; },
-      );
+      track(state.calls, `updateProductsFromCart(${sku}→${quantity})`, state.cart.updateProductsFromCart([{ uid, quantity }]));
     },
     signIn: (_tc, state) => {
       if (state.backend.signedIn) return;

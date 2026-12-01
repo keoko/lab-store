@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import { SKUS, cartFromModel, loadCart } from './cart-harness.mjs';
+import { track } from './calls.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import {
   cartFromSandbox, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
@@ -66,12 +67,7 @@ function machine({
   skus, addQuantities, updateQuantities, reorder,
 }) {
   const run = async (state, label, call) => {
-    const entry = { label };
-    state.calls.push(entry);
-    state.pending.push(call().then(
-      () => { entry.outcome = { status: 'fulfilled' }; },
-      (reason) => { entry.outcome = { status: 'rejected', reason }; },
-    ));
+    state.pending.push(track(state.calls, label, call()).settled);
     if (!reorder) await settle(state);
   };
   const rules = {

@@ -364,6 +364,7 @@ export function createCartBackend({
       data, graphqlErrors, committed = false, errors = [],
     } = resolver(variables);
     Object.assign(request, { committed, errors });
+    if (fault === 'network-after-commit') return Promise.reject(new TypeError('Failed to fetch'));
     const body = JSON.stringify({ data, ...(graphqlErrors && { errors: graphqlErrors }) });
     const response = () => new Response(body, { headers: { 'content-type': 'application/json' } });
     if (!holdResponses || !tracked) return Promise.resolve(response());

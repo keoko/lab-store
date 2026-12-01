@@ -6,6 +6,7 @@ import {
   addressFromInput, addressFromModel, createBackend, loadCheckout, validationError,
 } from './checkout-harness.mjs';
 import { knownGap } from './known-gap.mjs';
+import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
@@ -21,8 +22,8 @@ const address = gs.composite((tc) => {
     city: tc.draw(gs.oneOf(gs.sampledFrom(['Austin', 'Berlin']), gs.text({ maxSize: 6 })), 'city'),
     countryCode,
     ...(countryCode === 'US' && { region: tc.draw(gs.sampledFrom(['CA', 'TX']), 'region') }),
-    postcode: tc.draw(gs.sampledFrom(['78701', '', '10115']), 'postcode'),
-    telephone: tc.draw(gs.sampledFrom(['555-0100', '']), 'telephone'),
+    postcode: tc.draw(gs.oneOf(gs.sampledFrom(['78701', '', '10115']), gs.text({ maxSize: 6 })), 'postcode'),
+    telephone: tc.draw(gs.oneOf(gs.sampledFrom(['555-0100', '']), gs.text({ maxSize: 6 })), 'telephone'),
   };
 });
 
@@ -57,12 +58,7 @@ function settledCheck(state) {
 function addressMachine({ faults, partialCommits }) {
   const enqueue = (tc, state, label, call) => {
     state.backend.faults.push(tc.draw(gs.sampledFrom(faults), 'fault'));
-    const entry = { label };
-    state.calls.push(entry);
-    state.pending.push(call().then(
-      () => { entry.outcome = { status: 'fulfilled' }; },
-      (reason) => { entry.outcome = { status: 'rejected', reason }; },
-    ));
+    state.pending.push(track(state.calls, label, call()).settled);
   };
   return {
     rules: {
@@ -123,6 +119,15 @@ test('the address property detects a queue that publishes a stale successful res
 test('known gap (partial address commit): checkout publishes the backend address state after rejected shipping addresses with bill-to-shipping', async () => {
   await knownGap(
     () => runAddressProperty({ faults: ['none'], partialCommits: true, testCases: 1000 }),
+    /^published checkout addresses match the backend cart$/,
+  );
+});
+
+// When the connection drops after Commerce commits an address, checkout rejects and never
+// refetches, so it shows the old addresses.
+test('known gap (lost response): checkout publishes the backend address state after a response is lost', async () => {
+  await knownGap(
+    () => runAddressProperty({ faults: ['none', 'network-after-commit'], testCases: 1000 }),
     /^published checkout addresses match the backend cart$/,
   );
 });

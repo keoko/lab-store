@@ -128,6 +128,7 @@ export function createBackend() {
       // Commerce reports input errors with an empty path.
       if (result.error) request.errors.push({ message: result.error, path: [] });
     });
+    if (fault === 'network-after-commit') throw new TypeError('Failed to fetch');
     const body = request.errors.length ? { data, errors: request.errors } : { data };
     return new Response(JSON.stringify(body), {
       headers: { 'content-type': 'application/json' },

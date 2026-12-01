@@ -8,19 +8,10 @@ import {
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import { knownGap } from './known-gap.mjs';
+import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 const ACCEPTING_LIMIT = 1000;
-
-const track = (state, label, call) => {
-  const entry = { label };
-  state.calls.push(entry);
-  state.pending.push(call().then(
-    () => { entry.outcome = { status: 'fulfilled' }; },
-    (reason) => { entry.outcome = { status: 'rejected', reason }; },
-  ));
-  return entry;
-};
 
 async function settle(state) {
   while (state.backend.held.length > 0) state.backend.deliver(0);
@@ -33,7 +24,11 @@ function settledCheck({ backend, cart, calls }) {
   // Calls that settle one at a time record their requests; concurrent calls send one each.
   const requestsOf = calls.map(({ requests }, index) => requests ?? [backend.requests[index]]);
   assert.equal(backend.requests.length, requestsOf.flat().length, 'every cart change reaches the backend');
-  calls.forEach(({ outcome, label }, index) => {
+  calls.forEach(({ outcome, label, removedLine }, index) => {
+    if (removedLine) {
+      assert.deepEqual([requestsOf[index].length, outcome.status], [0, 'rejected'], `${label} rejects a removed line without a request`);
+      return;
+    }
     assert.ok(requestsOf[index].length > 0, `${label} reaches the backend`);
     const failed = requestsOf[index]
       .some((request) => request.fault !== 'none' || request.errors.length > 0);
@@ -53,10 +48,12 @@ const updatableLines = ({ backend, cart }) => {
 
 const optionUIDs = gs.sampledFrom(CONFIGURABLE.values.map(({ uid }) => [uid]));
 
-const couponCodes = [...Object.keys(COUPONS), 'NOT-A-COUPON'];
+// `10-OFF` is checked against the sandbox (cart-model.test.mjs); the other coupons are model-only.
+const SANDBOX_COUPONS = ['10-OFF', '10-off', 'NOT-A-COUPON'];
+const MODEL_COUPONS = [...Object.keys(COUPONS), 'NOT-A-COUPON'];
 
 function cartMachine({
-  skus, quantities, faults, removalFaults, coupons, reorder, settleEachCall, maxQuantity,
+  skus, quantities, faults, removalFaults, couponCodes, reorder, settleEachCall, maxQuantity,
   updatesOverLimit,
 }) {
   const positive = quantities.filter((quantity) => quantity > 0);
@@ -73,7 +70,8 @@ function cartMachine({
   const run = async (tc, state, label, call, requestFaults = [faults]) => {
     requestFaults.forEach((choices) => state.backend.faults.push(tc.draw(gs.sampledFrom(choices), 'fault')));
     const first = state.backend.requests.length;
-    const entry = track(state, label, call);
+    const { entry, settled } = track(state.calls, label, call());
+    state.pending.push(settled);
     if (settleEachCall) {
       await settle(state);
       entry.requests = state.backend.requests.slice(first);
@@ -93,12 +91,21 @@ function cartMachine({
       return run(tc, state, `addProductsToCart(${JSON.stringify(items)})`, () => state.cart.addProductsToCart(items));
     },
     updateQuantity: (tc, state) => {
-      const lines = updatableLines(state);
+      // Lines removed earlier stand for a stale UI, such as a double-clicked remove.
+      // Only when calls settle one at a time, so the cart has caught up with the removal.
+      const stored = new Set(state.backend.lines.map(({ uid }) => uid));
+      state.backend.lines.forEach((line) => state.seenLines.set(line.uid, line));
+      const removed = !settleEachCall ? [] : [...state.seenLines.values()]
+        .filter(({ uid }) => !stored.has(uid))
+        .map((line) => ({ ...line, quantity: 0, removed: true }));
+      const lines = [...updatableLines(state), ...removed];
       if (lines.length === 0) return undefined;
       const line = tc.draw(gs.sampledFrom(lines), 'line');
       const { uid } = line;
       const quantity = tc.draw(gs.sampledFrom(withinLimit(state, line, quantities)), 'quantity');
-      return run(tc, state, `updateProductsFromCart(${uid}→${quantity})`, () => state.cart.updateProductsFromCart([{ uid, quantity }]));
+      const done = run(tc, state, `updateProductsFromCart(${uid}→${quantity})`, () => state.cart.updateProductsFromCart([{ uid, quantity }]));
+      if (line.removed) state.calls.at(-1).removedLine = true;
+      return done;
     },
     // The drop-in adds the newly chosen variant, then removes the old line.
     changeOptions: (tc, state) => {
@@ -114,7 +121,7 @@ function cartMachine({
       return run(tc, state, `updateProductsFromCart(${uid}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]), [faults, removalFaults]);
     },
     applyCoupons: (tc, state) => {
-      if (!coupons) return undefined;
+      if (couponCodes.length === 0) return undefined;
       const codes = tc.draw(gs.arrays(gs.sampledFrom(couponCodes), { maxSize: 2 }), 'codes');
       const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
       return run(tc, state, `applyCouponsToCart(${JSON.stringify(codes)}, ${type})`, () => state.cart.applyCouponsToCart(codes, type));
@@ -136,7 +143,7 @@ function cartMachine({
 
 async function runCartProperty({
   maxQuantity = ACCEPTING_LIMIT, skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
-  removalFaults = ['none'], coupons = false, reorder = false, settleEachCall = !reorder, mutate,
+  removalFaults = ['none'], couponCodes = [], reorder = false, settleEachCall = !reorder, mutate,
   updatesOverLimit = false, testCases = settings.testCases,
 }) {
   // Requests of concurrent calls can't be told apart, and an option change sends two.
@@ -145,14 +152,14 @@ async function runCartProperty({
     const backend = createCartBackend({ maxQuantity, holdResponses: reorder });
     const cart = await loadCart({ fetch: backend.fetch, mutate });
     const state = {
-      backend, cart, calls: [], pending: [],
+      backend, cart, calls: [], pending: [], seenLines: new Map(),
     };
     await hegel.stateful.runAsync(tc, cartMachine({
       skus,
       quantities,
       faults,
       removalFaults,
-      coupons,
+      couponCodes,
       reorder,
       settleEachCall,
       maxQuantity,
@@ -163,13 +170,24 @@ async function runCartProperty({
   }, { ...settings, testCases });
 }
 
-// With the sandbox's 3-unit limit: adds and coupons over it are rejected and save nothing.
-test('cart publishes the backend cart after adds, updates, option changes, coupons, removals and network failures', async () => {
+// Uses only behavior checked against the sandbox, including its 3-unit limit: adds and
+// coupons over it are rejected and save nothing.
+test('cart publishes the backend cart after adds, updates, coupons, removals and network failures', async () => {
+  await runCartProperty({
+    maxQuantity: 3,
+    quantities: [0, 1, 2, 3],
+    couponCodes: SANDBOX_COUPONS,
+    faults: ['none', 'network-before-commit'],
+  });
+});
+
+// Also uses model-only behavior: option changes on a configurable product and a second coupon.
+test('cart publishes the backend cart after option changes and coupon swaps (model only)', async () => {
   await runCartProperty({
     maxQuantity: 3,
     skus: [...SKUS, CONFIGURABLE.sku],
     quantities: [0, 1, 2, 3],
-    coupons: true,
+    couponCodes: MODEL_COUPONS,
     faults: ['none', 'network-before-commit'],
   });
 });
@@ -194,6 +212,14 @@ test('known gap (partial add): cart publishes the backend cart after adds with u
 test('known gap (unsaved update): cart publishes the backend cart after updates over the limit', async () => {
   await knownGap(() => runCartProperty({
     maxQuantity: 3, quantities: [0, 1, 3], updatesOverLimit: true, testCases: 1000,
+  }), PUBLISHED);
+});
+
+// When the connection drops after Commerce commits a change, the drop-in rejects and never
+// refetches, so it shows the old cart until the next successful change.
+test('known gap (lost response): cart publishes the backend cart after a response is lost', async () => {
+  await knownGap(() => runCartProperty({
+    couponCodes: SANDBOX_COUPONS, faults: ['none', 'network-after-commit'], testCases: 1000,
   }), PUBLISHED);
 });
 
