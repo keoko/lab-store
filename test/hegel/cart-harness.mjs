@@ -16,11 +16,11 @@ export const CONFIGURABLE = {
     label, uid: btoa(`configurable/93/${index + 1}`), sku: `HEGEL-TEE-${label.toUpperCase()}`,
   })),
 };
-// Percent-off coupons. 10-OFF exists on the ACCS sandbox (a rule with no conditions), so
-// cart-model.test.mjs checks it against Commerce; HEGEL25 is model-only.
+// Percent-off coupons that exist on the ACCS sandbox as rules with no conditions;
+// cart-model.test.mjs checks them against Commerce. Labels are the ones the sandbox reports.
 export const COUPONS = {
   '10-OFF': { percent: 10, label: '10% off' },
-  HEGEL25: { percent: 25, label: '25% off' },
+  HEGEL25: { percent: 25, label: 'HEGEL25' },
 };
 // Commerce matches codes case-insensitively and reports the stored code.
 const couponCode = (code) => Object.keys(COUPONS)

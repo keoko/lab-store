@@ -98,11 +98,11 @@ const rules = {
     })), { minSize: 1, maxSize: 2 }), 'cartItems');
     await state.compare('ADD', () => ({ cartItems }));
   },
-  // 10-OFF is the sandbox's only coupon; codes match case-insensitively. Clearing coupons
+  // The sandbox has 10-OFF and HEGEL25; codes match case-insensitively. Clearing coupons
   // with REPLACE is left out: on some carts the sandbox answers `Internal server error`.
   applyCoupons: async (tc, state) => {
     const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
-    const couponCodes = tc.draw(gs.arrays(gs.sampledFrom(['10-OFF', '10-off', 'NOT-A-COUPON']), {
+    const couponCodes = tc.draw(gs.arrays(gs.sampledFrom(['10-OFF', '10-off', 'HEGEL25', 'NOT-A-COUPON']), {
       minSize: type === 'REPLACE' ? 1 : 0, maxSize: 2,
     }), 'couponCodes');
     await state.compare('APPLY', () => ({ couponCodes, type }));
@@ -144,8 +144,8 @@ test('sandbox: the in-memory cart backend behaves like Commerce', { skip }, asyn
 });
 
 // Random sequences rarely hold a coupon and an odd-priced line at once, so this fills a cart
-// with lines whose 10% discounts need rounding ($0.75 and $1.75), applies 10-OFF, then
-// changes quantities.
+// with lines whose discounts need rounding ($0.75 and $1.75), applies a coupon, maybe a
+// second one (APPEND exceeds the one-coupon limit, REPLACE swaps), then changes quantities.
 test('sandbox: coupon discounts match Commerce', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
     const state = await newComparison();
@@ -157,9 +157,15 @@ test('sandbox: coupon discounts match Commerce', { skip }, async () => {
     }).filter(({ quantity }) => quantity > 0);
     tc.assume(cartItems.length > 0);
     await state.compare('ADD', () => ({ cartItems }));
-    const couponCodes = [tc.draw(gs.sampledFrom(['10-OFF', '10-off']), 'code')];
-    const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
+    const codes = gs.sampledFrom(['10-OFF', '10-off', 'HEGEL25']);
+    const types = gs.sampledFrom(['APPEND', 'REPLACE']);
+    const couponCodes = [tc.draw(codes, 'code')];
+    const type = tc.draw(types, 'type');
     await state.compare('APPLY', () => ({ couponCodes, type }));
+    if (tc.draw(gs.booleans(), 'second coupon')) {
+      const second = { couponCodes: [tc.draw(codes, 'second code')], type: tc.draw(types, 'second type') };
+      await state.compare('APPLY', () => second);
+    }
     const updates = cartItems.map(({ sku }) => ({
       sku, quantity: tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), `new ${sku}`),
     }));

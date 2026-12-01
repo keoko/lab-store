@@ -48,9 +48,8 @@ const updatableLines = ({ backend, cart }) => {
 
 const optionUIDs = gs.sampledFrom(CONFIGURABLE.values.map(({ uid }) => [uid]));
 
-// `10-OFF` is checked against the sandbox (cart-model.test.mjs); the other coupons are model-only.
-const SANDBOX_COUPONS = ['10-OFF', '10-off', 'NOT-A-COUPON'];
-const MODEL_COUPONS = [...Object.keys(COUPONS), 'NOT-A-COUPON'];
+// Both coupons are checked against the sandbox (cart-model.test.mjs).
+const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
 
 function cartMachine({
   skus, quantities, faults, removalFaults, couponCodes, reorder, settleEachCall, maxQuantity,
@@ -176,18 +175,18 @@ test('cart publishes the backend cart after adds, updates, coupons, removals and
   await runCartProperty({
     maxQuantity: 3,
     quantities: [0, 1, 2, 3],
-    couponCodes: SANDBOX_COUPONS,
+    couponCodes: COUPON_CODES,
     faults: ['none', 'network-before-commit'],
   });
 });
 
-// Also uses model-only behavior: option changes on a configurable product and a second coupon.
-test('cart publishes the backend cart after option changes and coupon swaps (model only)', async () => {
+// Also uses model-only behavior: option changes on a configurable product.
+test('cart publishes the backend cart after option changes on a configurable product (model only)', async () => {
   await runCartProperty({
     maxQuantity: 3,
     skus: [...SKUS, CONFIGURABLE.sku],
     quantities: [0, 1, 2, 3],
-    couponCodes: MODEL_COUPONS,
+    couponCodes: COUPON_CODES,
     faults: ['none', 'network-before-commit'],
   });
 });
@@ -219,7 +218,7 @@ test('known gap (unsaved update): cart publishes the backend cart after updates 
 // refetches, so it shows the old cart until the next successful change.
 test('known gap (lost response): cart publishes the backend cart after a response is lost', async () => {
   await knownGap(() => runCartProperty({
-    couponCodes: SANDBOX_COUPONS, faults: ['none', 'network-after-commit'], testCases: 1000,
+    couponCodes: COUPON_CODES, faults: ['none', 'network-after-commit'], testCases: 1000,
   }), PUBLISHED);
 });
 
