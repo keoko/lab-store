@@ -333,7 +333,27 @@ introspection), the pinned Adobe SDK v0.7.0, and public documentation/source.
 | `order-cart-inactive` | `PlaceOrderErrorCodes` includes `CART_NOT_ACTIVE`. Assumes the cart is deactivated only by order placement; the SDK also exposes `setCartAsInactive`, which this flow must not call before ordering. | Schema verified; assumption |
 | `reconcile-payment-*`, `payment-valid/voided` | `getPaymentOrder(cartId, id)` returns `id, mp_order_id, status` ([docs](https://developer.adobe.com/commerce/webapi/graphql/payment-services-extension/queries/get-payment-order)). Requires the ID, which a lost `createPaymentOrder` response does not provide. Mapping PayPal statuses to valid/voided is not established. | Partial |
 | `reconcile-order-no-effect` | An active cart is not proof of no order: a request may still be in flight. [`guestOrder`](https://developer.adobe.com/commerce/webapi/graphql/schema/orders/queries/guest-order) needs the order number a lost response withholds; only signed-in shoppers can list orders. Retrying `placeOrder` on the same cart avoids needing it (`Payment/Composed.lean`), under the per-cart mutex assumption. | Gap; bypassed by retry |
-| Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout). | Unknown; now modeled as a lookup |
+| Preparation reusable | Not guaranteed: an approved PayPal order may be authorized, captured, voided, or expired (3 h default). Authorize-mode failures may be [auto-voided](https://experienceleague.adobe.com/en/docs/commerce/payment-services/payments-checkout/checkout#order-auto-voided-if-error). | Unknown; now modeled as a lookup |
+| Retry re-authorization | PayPal [documents](https://developer.paypal.com/api/rest/integration/orders-api/troubleshooting/) `ORDER_ALREADY_AUTHORIZED` / `ORDER_ALREADY_CAPTURED` for a repeated operation: an existing effect, not a second hold. Whether Payment Services relies on this or on `PayPal-Request-Id` is unverified. | Documented for PayPal only |
+| Charge without order | Adobe auto-voids an authorization without a Commerce order **only in Authorize mode**. In Authorize and Capture mode, no automatic refund for a capture without an order is documented. | **Gap** (not modeled) |
+
+`payment-valid` / `payment-voided` mapping, using PayPal Orders v2
+[order](https://github.com/paypal/PayPal-Java-Server-SDK/blob/main/doc/models/order-status.md),
+[authorization](https://github.com/paypal/PayPal-Java-Server-SDK/blob/main/doc/models/authorization-status.md) and
+[capture](https://github.com/paypal/PayPal-Java-Server-SDK/blob/main/doc/models/capture-status.md) statuses.
+`getPaymentOrder` documents `APPROVED` in its example but not that it returns
+unmodified PayPal statuses.
+
+| Status | Model event |
+| --- | --- |
+| Order `APPROVED` (fresh lookup) | `payment-valid` |
+| Order `COMPLETED`; authorization `CREATED`, `CAPTURED`, `PARTIALLY_CAPTURED`; capture `COMPLETED`, `PARTIALLY_REFUNDED` | Existing effect: never `payment-voided` |
+| Order `CREATED`, `SAVED`, `PAYER_ACTION_REQUIRED`, `VOIDED`; authorization `PENDING`, `DENIED`, `VOIDED`; capture `PENDING`, `DECLINED`, `FAILED`, `REFUNDED` | No event: remains unknown |
+
+No single status justifies `payment-voided`; it requires evidence that **all**
+authorizations and captures for the preparation have no remaining effect. Until
+then, the safe outcome after an order no-effect is reuse on `APPROVED` or stay
+in `revalidating`.
 
 A failure between order placement and quote deactivation, extensions, async
 order placement, or a different placement path can break the per-cart guarantee.
@@ -363,9 +383,10 @@ orders or payment orders. The default automated test suite stays fully offline.
 
 There is no production guard, retry policy, reconciliation endpoint, or
 idempotency-key implementation here. The provider contract has been partially
-validated above; a production guard still needs confirmation that retrying
-`placeOrder` cannot double-authorize the same PayPal order, a PayPal status mapping
-for `payment-valid/voided`,
+validated above; a production guard still needs Payment Services confirmation
+that a retried `placeOrder` relies on PayPal's already-authorized/captured
+semantics, a compensation path for a capture without an order (Authorize and
+Capture mode), an authoritative basis for `payment-voided`,
 and further investigation of valid-card UI reachability and teardown semantics. The regression cases are intentionally characterizations,
 not shipped fixes or proof that these contracts currently hold.
 
