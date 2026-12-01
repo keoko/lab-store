@@ -37,8 +37,9 @@ access. Changed SDK bytes fail closed until the new source is reviewed.
 `npm test` builds all proofs and the native reference executable, prints the
 theorems' axiom dependencies, and runs Node/Hegel tests. The build treats Lean
 warnings, including unfinished `sorry` proofs, as errors. No Mathlib dependency
-is needed. The audited theorems use Lean's standard `propext` and, for arithmetic
-proofs, `Quot.sound`; no application-specific axioms are introduced.
+is needed. The audited theorems use only Lean's standard axioms (`propext`,
+`Quot.sound` and, for `placed_matches`, `Classical.choice`); no application-specific
+axioms are introduced.
 
 To send a synthetic trace directly to the reference executable:
 
@@ -212,11 +213,12 @@ So the save went out shipping-only. The outcome depends on server timing:
 
 | Billing copy | Result |
 | --- | --- |
-| Overlaps the shipping save and fails ("shipping address has not been set") | Box unticked, error "We were unable to save your changes. Please try again later.", empty billing form, cart billing stale |
+| Rejected by the server ("shipping address has not been set") | Box unticked, error "We were unable to save your changes. Please try again later.", empty billing form, cart billing stale |
 | Finishes first | **Box stays ticked, no error, billing form hidden, cart billing ≠ shipping** — the silent state the model predicted, and a `billingFollowsShipping` violation |
 
-Recent runs mostly produced the silent state. A 500 ms gap between tick and save
-usually syncs, but can still fail through the overlap.
+Recent runs mostly produced the silent state. The drop-in sends checkout updates one
+at a time, so the two requests never overlap; why the server sometimes rejects the
+billing copy is still unknown. A 500 ms gap between tick and save usually syncs.
 
 **UI-driven race.** With a controlled clock, the probe types a new city and ticks
 the box 10 ms before the shipping form's one-second save fires. It can't: the drop-in
@@ -247,6 +249,30 @@ click. Two counterexamples show that each piece is needed:
 
 The model's lock ends when the save is queued. The real one lasts until the save
 completes, so the real UI is at least as protected.
+
+## Checkout: Place Order gate
+
+`Payment/PlaceOrderGate.lean` asks: when `placeOrder` is sent, does the cart hold the
+email and shipping address the shopper sees? `placeOrder` comes from the order
+drop-in and doesn't wait for the checkout update queue, so the only guard is the
+button being disabled.
+
+What the model copies from the drop-in:
+
+- Typing starts a one-second debounce; then the save joins the update queue.
+- Shipping input sets the address lock; email input doesn't.
+- Leaving the email field (pressing the button) sends its pending save at once.
+- The button is disabled while the queue is busy or the lock is set, as of the
+  last render.
+
+`placed_matches` proves the cart matches the forms whenever `placeOrder` is sent,
+given one timing assumption: a render happens between the last change and the
+release of the button. The counterexample `tap` drops it: type an email and tap
+Place Order within one frame. The email save is queued but the button still looks
+enabled, so the order goes out with the old email. `slowTap` shows the same shopper
+with a render in between: the first tap is ignored and the second places correctly.
+
+Not yet checked in a browser.
 
 ## Connection to the implementation
 

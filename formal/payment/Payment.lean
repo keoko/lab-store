@@ -5,3 +5,4 @@ import Payment.Cart
 import Payment.Composed
 import Payment.Settlement
 import Payment.BillToShipping
+import Payment.PlaceOrderGate

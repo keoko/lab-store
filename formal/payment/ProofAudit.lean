@@ -3,6 +3,7 @@ import Payment.Cart
 import Payment.Composed
 import Payment.Settlement
 import Payment.BillToShipping
+import Payment.PlaceOrderGate
 
 #print axioms Payment.all_traces_safe
 #print axioms Payment.at_most_one_unaccounted_payment
@@ -31,3 +32,4 @@ import Payment.BillToShipping
 #print axioms Payment.Settlement.stranded_capture_is_permanent
 #print axioms Checkout.BillToShipping.atomic_publish_billing_follows_shipping
 #print axioms Checkout.BillToShipping.Form.form_saves_billing_follows_shipping
+#print axioms Checkout.PlaceOrderGate.placed_matches
