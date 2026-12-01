@@ -5,6 +5,21 @@ import { deliverEvents, loadDropin } from './dropin-realm.mjs';
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
 export const SKUS = Object.keys(fixture.items);
 
+// A configurable product, modeled on Commerce: the shopper adds the parent SKU with a
+// `selected_options` value UID, and the cart line holds the variant. The ACCS sandbox has no
+// configurable products, so unlike simple products this part of the model is unchecked.
+const COLOR = { uid: btoa('configurable/93'), label: 'Color' };
+export const CONFIGURABLE = {
+  sku: 'HEGEL-TEE',
+  name: 'Hegel tee',
+  values: ['Red', 'Blue', 'Green'].map((label, index) => ({
+    label, uid: btoa(`configurable/93/${index + 1}`), sku: `HEGEL-TEE-${label.toUpperCase()}`,
+  })),
+};
+const variantOf = ({ sku, selected_options: options }) => (sku === CONFIGURABLE.sku
+  ? CONFIGURABLE.values.find(({ uid }) => options?.length === 1 && options[0] === uid)
+  : undefined);
+
 // Loads the cart drop-in into a fresh realm with its event listeners mounted, as on a page,
 // and publishes the backend's current cart like the initial page load does.
 export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
@@ -43,7 +58,9 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 //   or breaks the limit, yet its response cart shows the requested quantities;
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
-//   the guest cart, as Commerce's GetCartForUser and mergeCarts do.
+//   the guest cart, as Commerce's GetCartForUser and mergeCarts do;
+// - a configurable product's variant is chosen by its parent SKU and `selected_options`, and
+//   each variant is its own cart line. An add without a valid option is a `user_errors` entry.
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION']);
 
@@ -73,9 +90,35 @@ export function createCartBackend({
     get lines() { return carts.get(this.signedIn ? 'customer-cart' : this.guestCartId).lines; },
   };
 
+  const itemJson = ({ sku, variant }) => {
+    if (!variant) return structuredClone(fixture.items[sku]);
+    const template = structuredClone(fixture.items.ADB174);
+    return {
+      ...template,
+      __typename: 'ConfigurableCartItem',
+      product: { ...template.product, sku: CONFIGURABLE.sku, name: CONFIGURABLE.name },
+      configurable_options: [{
+        configurable_product_option_uid: COLOR.uid,
+        option_label: COLOR.label,
+        value_label: variant.label,
+        configurable_product_option_value_uid: variant.uid,
+      }],
+      configured_variant: {
+        uid: btoa(variant.sku),
+        sku: variant.sku,
+        only_x_left_in_stock: null,
+        stock_status: 'IN_STOCK',
+        thumbnail: template.product.thumbnail,
+        price_range: template.product.price_range,
+        price_tiers: [],
+      },
+    };
+  };
+
   const cartJson = (cartId, lines) => {
-    const items = lines.map(({ uid, sku, quantity }) => {
-      const template = structuredClone(fixture.items[sku]);
+    const items = lines.map((line) => {
+      const { uid, quantity } = line;
+      const template = itemJson(line);
       const price = template.prices.price.value;
       Object.assign(template.prices, {
         row_total: money(price * quantity),
@@ -136,10 +179,14 @@ export function createCartBackend({
       if (!guest) return failure('mergeCarts', `Could not find a cart with ID "${guestCartId}"`, 'graphql-no-such-entity');
       if (!guest.active) return failure('mergeCarts', "The cart isn't active.", 'graphql-no-such-entity');
       const destination = carts.get(customerCartId);
-      guest.lines.forEach(({ sku, quantity }) => {
+      guest.lines.forEach(({ sku, quantity, variant }) => {
         const line = destination.lines.find((candidate) => candidate.sku === sku);
         if (line) line.quantity += quantity;
-        else destination.lines.push({ uid: newUid(), sku, quantity });
+        else {
+          destination.lines.push({
+            uid: newUid(), sku, quantity, ...(variant && { variant }),
+          });
+        }
       });
       guest.active = false;
       backend.merges.push({ guestCartId, customerCartId });
@@ -149,23 +196,34 @@ export function createCartBackend({
       const { cart, error } = cartForUser(cartId, 'addProductsToCart');
       if (error) return error;
       const before = total(cart.lines);
+      // The line each item lands on: its own SKU, or the variant its options select.
+      const lineSku = (item) => variantOf(item)?.sku
+        ?? (fixture.items[item.sku] ? item.sku : undefined);
       const requested = {};
-      cartItems.forEach(({ sku, quantity }) => {
-        requested[sku] = (requested[sku] ?? 0) + quantity;
+      cartItems.forEach((item) => {
+        const sku = lineSku(item);
+        if (sku) requested[sku] = (requested[sku] ?? 0) + item.quantity;
       });
-      if (Object.entries(requested)
-        .some(([sku, quantity]) => fixture.items[sku] && before + quantity > maxQuantity)) {
+      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)) {
         return failure('addProductsToCart', tooMany.message, 'graphql-input');
       }
       const userErrors = [];
-      cartItems.forEach(({ sku, quantity }) => {
-        if (!fixture.items[sku]) {
-          userErrors.push({ code: 'PRODUCT_NOT_FOUND', message: `Could not find a product with SKU "${sku}"` });
+      cartItems.forEach((item) => {
+        const sku = lineSku(item);
+        if (!sku) {
+          userErrors.push(item.sku === CONFIGURABLE.sku
+            ? { code: 'UNDEFINED', message: 'You need to choose options for your item.' }
+            : { code: 'PRODUCT_NOT_FOUND', message: `Could not find a product with SKU "${item.sku}"` });
           return;
         }
         const line = cart.lines.find((candidate) => candidate.sku === sku);
-        if (line) line.quantity += quantity;
-        else cart.lines.push({ uid: newUid(), sku, quantity });
+        if (line) line.quantity += item.quantity;
+        else {
+          const variant = variantOf(item);
+          cart.lines.push({
+            uid: newUid(), sku, quantity: item.quantity, ...(variant && { variant }),
+          });
+        }
       });
       return {
         data: {

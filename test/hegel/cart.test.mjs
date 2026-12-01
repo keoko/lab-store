@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
+  CONFIGURABLE, SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 
@@ -17,6 +17,7 @@ const track = (state, label, call) => {
     () => { entry.outcome = { status: 'fulfilled' }; },
     (reason) => { entry.outcome = { status: 'rejected', reason }; },
   ));
+  return entry;
 };
 
 async function settle(state) {
@@ -27,10 +28,13 @@ async function settle(state) {
 }
 
 function settledCheck({ backend, cart, calls }) {
-  assert.equal(backend.requests.length, calls.length, 'every cart change reaches the backend once');
+  // Calls that settle one at a time record their requests; concurrent calls send one each.
+  const requestsOf = calls.map(({ requests }, index) => requests ?? [backend.requests[index]]);
+  assert.equal(backend.requests.length, requestsOf.flat().length, 'every cart change reaches the backend');
   calls.forEach(({ outcome, label }, index) => {
-    const request = backend.requests[index];
-    const failed = request.fault !== 'none' || request.errors.length > 0;
+    assert.ok(requestsOf[index].length > 0, `${label} reaches the backend`);
+    const failed = requestsOf[index]
+      .some((request) => request.fault !== 'none' || request.errors.length > 0);
     assert.equal(outcome.status === 'rejected', failed, `${label} reports ${outcome.status}, backend ${failed ? 'failed' : 'succeeded'}`);
   });
   const stored = cartFromBackend(backend);
@@ -44,20 +48,33 @@ const updatableLines = ({ backend, cart }) => {
   return backend.lines.filter(({ uid }) => known.has(uid));
 };
 
+const optionUIDs = gs.sampledFrom(CONFIGURABLE.values.map(({ uid }) => [uid]));
+
 function cartMachine({
-  skus, quantities, faults, reorder, settleEachCall,
+  skus, quantities, faults, removalFaults, reorder, settleEachCall,
 }) {
-  const run = async (tc, state, label, call) => {
-    state.backend.faults.push(tc.draw(gs.sampledFrom(faults), 'fault'));
-    track(state, label, call);
-    if (settleEachCall) await settle(state);
+  const positive = quantities.filter((quantity) => quantity > 0);
+  // `requestFaults` holds one fault per request the call may send.
+  const run = async (tc, state, label, call, requestFaults = [faults]) => {
+    requestFaults.forEach((choices) => state.backend.faults.push(tc.draw(gs.sampledFrom(choices), 'fault')));
+    const first = state.backend.requests.length;
+    const entry = track(state, label, call);
+    if (settleEachCall) {
+      await settle(state);
+      entry.requests = state.backend.requests.slice(first);
+      state.backend.faults.length = 0;
+    }
   };
   const rules = {
     add: (tc, state) => {
-      const items = tc.draw(gs.arrays(gs.composite((inner) => ({
-        sku: inner.draw(gs.sampledFrom(skus), 'sku'),
-        quantity: inner.draw(gs.sampledFrom(quantities.filter((quantity) => quantity > 0)), 'quantity'),
-      })), { minSize: 1, maxSize: 2 }), 'items');
+      const items = tc.draw(gs.arrays(gs.composite((inner) => {
+        const sku = inner.draw(gs.sampledFrom(skus), 'sku');
+        return {
+          sku,
+          quantity: inner.draw(gs.sampledFrom(positive), 'quantity'),
+          ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(optionUIDs, 'options') }),
+        };
+      }), { minSize: 1, maxSize: 2 }), 'items');
       return run(tc, state, `addProductsToCart(${JSON.stringify(items)})`, () => state.cart.addProductsToCart(items));
     },
     updateQuantity: (tc, state) => {
@@ -66,6 +83,16 @@ function cartMachine({
       const { uid } = tc.draw(gs.sampledFrom(lines), 'line');
       const quantity = tc.draw(gs.sampledFrom(quantities), 'quantity');
       return run(tc, state, `updateProductsFromCart(${uid}→${quantity})`, () => state.cart.updateProductsFromCart([{ uid, quantity }]));
+    },
+    // The drop-in adds the newly chosen variant, then removes the old line.
+    changeOptions: (tc, state) => {
+      if (!skus.includes(CONFIGURABLE.sku)) return undefined;
+      const lines = updatableLines(state).filter(({ variant }) => variant);
+      if (lines.length === 0) return undefined;
+      const { uid } = tc.draw(gs.sampledFrom(lines), 'line');
+      const quantity = tc.draw(gs.sampledFrom(positive), 'quantity');
+      const optionsUIDs = tc.draw(optionUIDs, 'options');
+      return run(tc, state, `updateProductsFromCart(${uid}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]), [faults, removalFaults]);
     },
     settle: async (_tc, state) => {
       await settle(state);
@@ -84,8 +111,11 @@ function cartMachine({
 
 async function runCartProperty({
   maxQuantity = ACCEPTING_LIMIT, skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
-  reorder = false, settleEachCall = !reorder, mutate, testCases = settings.testCases,
+  removalFaults = ['none'], reorder = false, settleEachCall = !reorder, mutate,
+  testCases = settings.testCases,
 }) {
+  // Requests of concurrent calls can't be told apart, and an option change sends two.
+  assert.ok(settleEachCall || !skus.includes(CONFIGURABLE.sku), 'option changes settle one at a time');
   await hegel.testAsync(async (tc) => {
     const backend = createCartBackend({ maxQuantity, holdResponses: reorder });
     const cart = await loadCart({ fetch: backend.fetch, mutate });
@@ -93,15 +123,15 @@ async function runCartProperty({
       backend, cart, calls: [], pending: [],
     };
     await hegel.stateful.runAsync(tc, cartMachine({
-      skus, quantities, faults, reorder, settleEachCall,
+      skus, quantities, faults, removalFaults, reorder, settleEachCall,
     }), state, { stepCount: 15 });
     await settle(state);
     settledCheck(state);
   }, { ...settings, testCases });
 }
 
-test('cart publishes the backend cart after accepted adds, updates, removals and network failures', async () => {
-  await runCartProperty({ faults: ['none', 'network-before-commit'] });
+test('cart publishes the backend cart after accepted adds, updates, option changes, removals and network failures', async () => {
+  await runCartProperty({ skus: [...SKUS, CONFIGURABLE.sku], faults: ['none', 'network-before-commit'] });
 });
 
 test('the cart property detects an add that publishes the previous cart', async () => {
@@ -146,4 +176,28 @@ test('a quantity over the cart limit keeps the cart in sync', { todo: 'known dro
   assert.deepEqual(cartFromBackend(backend).lines, { ADB150: 1 }, 'Commerce keeps the saved quantity');
   assert.deepEqual(cartFromModel(cart.persistedCart()), cartFromBackend(backend), 'the next update starts from the saved quantity');
   assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromBackend(backend), 'the cart shows the saved quantity');
+});
+
+// Changing a configurable line's options adds the new variant, then removes the old line in a
+// second request. If that removal fails, Commerce keeps both lines, but the drop-in rejects
+// without publishing the cart the add returned.
+test('cart publishes the backend cart when the removal of an option change fails', { todo: 'known drop-in gap: option change is not atomic' }, async () => {
+  await runCartProperty({
+    skus: [...SKUS, CONFIGURABLE.sku], removalFaults: ['none', 'network-before-commit'], testCases: 1000,
+  });
+});
+
+test('an option change whose removal fails keeps the cart in sync', { todo: 'known drop-in gap: option change is not atomic' }, async () => {
+  const [red, blue] = CONFIGURABLE.values;
+  const backend = createCartBackend({ maxQuantity: ACCEPTING_LIMIT });
+  const cart = await loadCart({ fetch: backend.fetch });
+  await cart.addProductsToCart([{ sku: CONFIGURABLE.sku, quantity: 1, optionsUIDs: [red.uid] }]);
+  await deliverEvents();
+  const [{ uid }] = cart.persistedCart().items;
+  backend.faults.push('none', 'network-before-commit');
+  const change = { uid, quantity: 1, optionsUIDs: [blue.uid] };
+  await assert.rejects(cart.updateProductsFromCart([change]));
+  await deliverEvents();
+  assert.deepEqual(cartFromBackend(backend).lines, { [red.sku]: 1, [blue.sku]: 1 }, 'Commerce keeps both variants');
+  assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromBackend(backend), 'the cart shows both variants');
 });
