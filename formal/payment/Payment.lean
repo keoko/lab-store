@@ -4,3 +4,4 @@ import Payment.Scenarios
 import Payment.Cart
 import Payment.Composed
 import Payment.Settlement
+import Payment.BillToShipping

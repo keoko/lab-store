@@ -170,6 +170,41 @@ for a weakened policy: resetting to `ready` on a payment timeout permits another
 unaccounted payment request. A second counterexample shows that treating
 `CART_NOT_ACTIVE` as no-effect permits a second order request for the cart.
 
+## Checkout: bill to shipping address
+
+`Payment/BillToShipping.lean` is a small checkout-only model, independent of payments.
+It is the Lean counterpart of the Bombadil property `billingFollowsShipping`
+(`test/bombadil/checkout-policy.mjs`). It is modeled on the checkout drop-in's
+`BillToShippingAddress` container and `setShippingAddress` API:
+
+- Checking the box sets component state and sends
+  `setBillingAddressOnCart(same_as_shipping: true)`. A failure unchecks the box.
+- The `isBillToShipping` checkout value is published by an effect after render.
+- A shipping save reads that published value. When it is true, the save sends
+  `setShippingAddressOnCartAndUseAsBilling`; otherwise it sends shipping only.
+- Updates run in order through one queue. The server's `same_as_shipping`
+  copies the shipping address when it processes the request.
+
+`atomic_publish_billing_follows_shipping` proves the following. If the published
+value always changes in the same step as the checkbox, then billing equals shipping
+whenever the box is checked and the queue is empty. This holds for every event
+sequence that contains no partially applied combined mutation.
+
+Three counterexamples, each checked by `decide`, show what the assumptions buy:
+
+- **Effect lag.** This is the real ordering, where publishing happens after render.
+  The trace is: re-check the box, then save shipping before the effect runs. The
+  save goes out as shipping-only after the billing copy, so the box ends up checked
+  and the queue empty, but billing keeps the old address.
+- **Same trace, atomic publication.** The address stays in sync.
+- **Partial failure.** A combined request whose billing half fails also leaves the
+  box checked and out of sync.
+
+These are model-level findings. The effect-lag window is short (a single render)
+and has not been reproduced in a browser. Bombadil checks the same property on
+real traces, but only against the interleavings it happens to explore. The proof
+covers all interleavings of the model, but not the drop-in code itself.
+
 ## Connection to the implementation
 
 The relevant integration is

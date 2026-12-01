@@ -2,6 +2,7 @@ import Payment.Proofs
 import Payment.Cart
 import Payment.Composed
 import Payment.Settlement
+import Payment.BillToShipping
 
 #print axioms Payment.all_traces_safe
 #print axioms Payment.at_most_one_unaccounted_payment
@@ -28,3 +29,4 @@ import Payment.Settlement
 #print axioms Payment.Settlement.authorize_mode_never_captures
 #print axioms Payment.Settlement.authorize_mode_hold_is_voidable
 #print axioms Payment.Settlement.stranded_capture_is_permanent
+#print axioms Checkout.BillToShipping.atomic_publish_billing_follows_shipping
