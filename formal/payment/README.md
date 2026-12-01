@@ -272,7 +272,25 @@ Place Order within one frame. The email save is queued but the button still look
 enabled, so the order goes out with the old email. `slowTap` shows the same shopper
 with a render in between: the first tap is ignored and the second places correctly.
 
-Not yet checked in a browser.
+### Browser check
+
+`npm run probe:place-order` changes a guest's email and presses Place Order right
+away, on a phone-sized touch screen, with `placeOrder` and payment writes blocked
+(same local setup as the billing probe). Times are from the press:
+
+| Press | What happened | Matches |
+| --- | --- | --- |
+| Tap (touch) | Leaving the email field queued its save, the button re-rendered disabled before the finger lifted, and Chrome dropped the click. No `placeOrder`. | `slowTap` |
+| Mouse click | Same: disabled between mouse down and up. No `placeOrder`. | `slowTap` |
+| Blur and click in one JS task | Click hit an enabled button; `placeOrder` sent at ~194 ms while the cart still had the old email (it switched at ~418 ms; the save finished at ~714 ms). | `tap` |
+
+So a shopper's first press after editing the email is silently ignored and they
+have to press again; that is safe, if slightly confusing. The unsafe case needs
+blur and click with no render in between, which real input didn't produce here:
+scripts, automation or custom code calling `click()` can hit it. Since `placeOrder`
+was blocked, the probe shows it was sent before the new email reached the cart, not
+which email the order would have used. Real mobile browsers weren't tested; the
+probe uses Chrome's touch emulation.
 
 ## Connection to the implementation
 
