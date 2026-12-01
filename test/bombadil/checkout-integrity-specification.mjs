@@ -258,4 +258,11 @@ const advance = registerCustomAction('verifyPersistedCheckoutData', async (docum
   }
 });
 
-export const integrityScenario = actions(() => [advance()]);
+// Offered only after the read-back passed; run.mjs stops Bombadil when it sees this action.
+const readBackDone = registerCustomAction('orderReadBack', async (document, window) => {
+  await new Promise((resolve) => { window.setTimeout(resolve, 500); });
+});
+
+export const integrityScenario = actions(() => [
+  checkoutIntegrity.current.status === 'passed' ? readBackDone() : advance(),
+]);

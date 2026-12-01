@@ -90,6 +90,12 @@ failure report names the failed checks (`differences`) and includes the cart
 (`guardCart`) and the page's shipping options (`guardShipping`,
 `shippingTimeline`).
 
+Once the read-back passes, the spec offers only the `orderReadBack()` action.
+`run.mjs` watches Bombadil's output for that action and stops the test early by
+sending SIGINT to Bombadil's process group, which still leaves a complete trace.
+A run therefore ends within seconds of verification instead of at the time
+limit.
+
 `integrity.json` records the captured intent, fresh order and differing field
 paths beside the trace. An incomplete scenario or missing readback fails the
 runner even if the bounded Bombadil run otherwise exits successfully. No order

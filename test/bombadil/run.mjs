@@ -37,19 +37,39 @@ async function run() {
   console.info(`Trace and logs: ${fileURLToPath(directory)}`);
 
   const log = createWriteStream(new URL('run.log', directory));
+  // Bombadil runs under an npm wrapper; its own process group lets SIGINT reach the real
+  // binary, which then finishes the trace before exiting.
   const child = spawn(fileURLToPath(new URL('node_modules/.bin/bombadil', root)), args, {
     cwd: fileURLToPath(root),
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
   });
-  child.stdout.on('data', (data) => { process.stdout.write(data); log.write(data); });
+  const stop = () => {
+    try {
+      process.kill(-child.pid, 'SIGINT');
+    } catch {
+      // Already exited.
+    }
+  };
+  let output = '';
+  let readBackDone = false;
+  child.stdout.on('data', (data) => {
+    process.stdout.write(data);
+    log.write(data);
+    output = (output + data).slice(-200);
+    if (options.verifyOrderData && !readBackDone && output.includes('orderReadBack()')) {
+      readBackDone = true;
+      stop();
+    }
+  });
   child.stderr.on('data', (data) => { process.stderr.write(data); log.write(data); });
-  const stop = () => child.kill('SIGTERM');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  const code = await new Promise((resolve, reject) => {
+  const status = await new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', (status) => resolve(status ?? 1));
+    child.once('close', (exitCode) => resolve(exitCode ?? 1));
   });
+  const code = readBackDone ? 0 : status;
   process.removeListener('SIGINT', stop);
   process.removeListener('SIGTERM', stop);
   await new Promise((resolve) => { log.end(resolve); });
