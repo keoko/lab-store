@@ -39,9 +39,9 @@ Reproduced against the ACCS sandbox with a guest cart. The two `known gap (parti
 
 On countries that don't require a region, region text such as `1.5`, `.5` or `2147483648` makes `setShippingAddressesOnCart` and `setBillingAddressOnCart` fail with `Internal server error` after the address is saved (reproduced on the sandbox). The drop-in rejects and never publishes the saved address. The `known gap (saved with server error)` test documents it, and the main address property doesn't draw such addresses.
 
-## Possible checkout gap: stale shipping fields
+## Known gap: stale shipping fields
 
-Because Commerce updates the shipping address in place, switching from a US address in Texas to a GB address without a region or postcode keeps "Texas" as the region text and the old postcode. The drop-in omits undefined fields, so it can save such a mix. Not covered by a test.
+Commerce updates the shipping address in place, and the drop-in omits fields the shopper left empty. Switching from a US address in Texas to a GB address without a region or postcode saves the GB address with "Texas" as the region text and the old postcode (reproduced on the sandbox). The `known gap (stale shipping fields)` test documents it.
 
 ## Known cart gaps
 

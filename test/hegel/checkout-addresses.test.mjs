@@ -144,6 +144,27 @@ test('known gap (saved with server error): checkout shows an address Commerce sa
   assert.deepEqual(addressFromModel(checkout.publishedCart()?.shippingAddresses?.[0]), addressFromBackend(backend.cart.shipping), 'checkout shows the saved shipping address');
 }, /^checkout shows the saved shipping address$/));
 
+// Confirmed against the sandbox: Commerce updates the shipping address in place, and the drop-in
+// omits fields the shopper left empty, so a new address keeps the old region and postcode.
+test('known gap (stale shipping fields): a new shipping address does not keep fields of the old one', () => knownGap(async () => {
+  const backend = createBackend();
+  const checkout = await loadCheckout({ fetch: backend.fetch });
+  checkout.setBillToShipping(false);
+  const person = {
+    firstName: 'Ada', lastName: 'Lovelace', street: ['1 Main St'], telephone: '555-0100',
+  };
+  await checkout.setShippingAddress({
+    address: {
+      ...person, city: 'Austin', countryCode: 'US', region: 'TX', regionId: 57, postcode: '78701',
+    },
+  });
+  const london = { ...person, city: 'London', countryCode: 'GB' };
+  await checkout.setShippingAddress({ address: london });
+  assert.deepEqual(addressFromBackend(backend.cart.shipping), {
+    ...london, postCode: undefined, region: undefined,
+  }, 'Commerce saves the new address as entered');
+}, /^Commerce saves the new address as entered$/));
+
 test('resaving the published shipping address preserves the backend address', async () => {
   await hegel.testAsync(async (tc) => {
     const backend = createBackend();
