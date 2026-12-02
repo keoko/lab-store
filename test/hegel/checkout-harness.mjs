@@ -212,8 +212,9 @@ export const mutationAddress = (input) => JSON.parse(JSON.stringify({
 }));
 
 // Input Commerce accepts, drawn directly: filtering `addressInput` rejects most draws.
-export const acceptedAddressInput = gs.composite((tc) => {
-  const code = tc.draw(countryCode([]), 'country');
+// `countries` draws the country code.
+export const acceptedAddressIn = (countries) => gs.composite((tc) => {
+  const code = tc.draw(countries, 'country');
   const country = countryOf(code);
   const regionKinds = REGION_REQUIRED.has(country.code)
     ? (kinds) => kinds.filter((kind) => ['code', 'id', 'both'].includes(kind))
@@ -234,6 +235,7 @@ export const acceptedAddressInput = gs.composite((tc) => {
   };
   // A few rare cases, such as region codes shared by several regions, are left to the model.
 }).filter((input) => !addressErrors(mutationAddress(input)).length && !savesWithError(input));
+export const acceptedAddressInput = acceptedAddressIn(countryCode([]));
 
 // Valid input whose numeric region text fails with a server error after Commerce saves it.
 export function savesWithError(input) {

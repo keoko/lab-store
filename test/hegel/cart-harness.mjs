@@ -42,6 +42,40 @@ export const COUPONS = {
   '10-OFF': { percent: 10, label: '10% off' },
   HEGEL25: { percent: 25, label: 'HEGEL25' },
 };
+// Shipping methods as configured on the ACCS sandbox; shipping-model.test.mjs checks them
+// against Commerce. Free Shipping ships to a few countries once the subtotal after discount
+// reaches a minimum; Flat Rate ships anywhere at a price per item. Commerce lists them in
+// this order.
+export const SHIPPING = {
+  freeshipping: {
+    title: 'Free Shipping', method: 'Free', countries: ['US', 'CA', 'DE'], minimumSubtotal: 25,
+  },
+  flatrate: { title: 'Flat Rate', method: 'Fixed', perItem: 5 },
+};
+const shippingMethodJson = (carrier, amount) => ({
+  carrier_code: carrier,
+  carrier_title: SHIPPING[carrier].title,
+  method_code: carrier,
+  method_title: SHIPPING[carrier].method,
+  amount: { currency: 'USD', value: amount },
+  price_excl_tax: { currency: 'USD', value: amount },
+  price_incl_tax: { currency: 'USD', value: amount },
+  available: true,
+  error_message: '',
+});
+const selectedMethodJson = (method) => Object.fromEntries(Object.entries(method)
+  .filter(([key]) => !['available', 'error_message'].includes(key)));
+// The methods Commerce offers a cart with `quantity` items shipped to `country`.
+export function shippingRates(country, quantity, subtotalWithDiscount) {
+  if (quantity === 0) return [];
+  const { freeshipping, flatrate } = SHIPPING;
+  return [
+    ...(freeshipping.countries.includes(country)
+      && subtotalWithDiscount >= freeshipping.minimumSubtotal
+      ? [shippingMethodJson('freeshipping', 0)] : []),
+    shippingMethodJson('flatrate', flatrate.perItem * quantity),
+  ];
+}
 // Commerce matches codes case-insensitively and reports the stored code.
 const couponCode = (code) => Object.keys(COUPONS)
   .find((known) => known.toUpperCase() === code.toUpperCase());
@@ -124,7 +158,7 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 //   out-of-stock variant, is a `user_errors` entry.
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
-  'APPLY_COUPONS_TO_CART_MUTATION']);
+  'APPLY_COUPONS_TO_CART_MUTATION', 'setShippingAddressOnCart', 'setShippingMethodsOnCart']);
 
 export function createCartBackend({
   maxQuantity = 3, holdResponses = false, customerLines = [],
@@ -174,8 +208,7 @@ export function createCartBackend({
   };
 
   // Each line's discount is rounded half up to cents; the cart's discount is their sum.
-  const cartJson = (cartId, lines) => {
-    const [coupon] = carts.get(cartId).coupons;
+  const priced = (coupon, lines) => {
     const discountOf = (rowTotal) => (coupon
       ? cents((rowTotal * COUPONS[coupon].percent) / 100) : 0);
     const discountJson = (value) => [{
@@ -197,6 +230,38 @@ export function createCartBackend({
     const subtotal = cents(items.reduce((sum, item) => sum + item.prices.row_total.value, 0));
     const discount = cents(items
       .reduce((sum, item) => sum + item.prices.total_item_discount.value, 0));
+    return {
+      items, subtotal, discount, discountJson,
+    };
+  };
+
+  // The methods Commerce offers for the cart's shipping address and the given lines.
+  const ratesFor = (cart, lines) => {
+    if (!cart.shipping) return [];
+    const { subtotal, discount } = priced(cart.coupons[0], lines);
+    return shippingRates(cart.shipping.country, total(lines), cents(subtotal - discount));
+  };
+  // After a change to a cart with lines, Commerce drops a selected method it no longer offers;
+  // it does not select it again when it comes back. An empty cart keeps its method.
+  const settleShipping = (cart) => {
+    if (cart.lines.length > 0 && cart.method
+      && !ratesFor(cart, cart.lines).some(({ carrier_code: code }) => code === cart.method)) {
+      cart.method = null;
+    }
+  };
+
+  const cartJson = (cartId, lines) => {
+    const stored = carts.get(cartId);
+    const [coupon] = stored.coupons;
+    const {
+      items, subtotal, discount, discountJson,
+    } = priced(coupon, lines);
+    const rates = lines.length > 0 ? ratesFor(stored, lines) : [];
+    // An empty cart shows its selected method at no cost.
+    const selected = stored.method && (lines.length === 0
+      ? shippingMethodJson(stored.method, 0)
+      : rates.find(({ carrier_code: code }) => code === stored.method));
+    const shippingAmount = selected ? selected.amount.value : 0;
     const cart = structuredClone(fixture.cart);
     cart.id = cartId;
     cart.itemsV2.items = items;
@@ -204,10 +269,18 @@ export function createCartBackend({
     cart.total_quantity = total(lines);
     ['subtotal_including_tax', 'subtotal_excluding_tax']
       .forEach((key) => { cart.prices[key] = money(subtotal); });
-    ['subtotal_with_discount_excluding_tax', 'grand_total', 'grand_total_excluding_tax']
-      .forEach((key) => { cart.prices[key] = money(cents(subtotal - discount)); });
+    cart.prices.subtotal_with_discount_excluding_tax = money(cents(subtotal - discount));
+    ['grand_total', 'grand_total_excluding_tax']
+      .forEach((key) => { cart.prices[key] = money(cents(subtotal - discount + shippingAmount)); });
     cart.prices.discounts = discount > 0 ? discountJson(discount) : null;
     cart.applied_coupons = coupon ? [{ code: coupon }] : null;
+    cart.shipping_addresses = stored.shipping ? [{
+      country: { code: stored.shipping.country },
+      region: { code: null },
+      postcode: null,
+      available_shipping_methods: rates,
+      selected_shipping_method: selected ? selectedMethodJson(selected) : null,
+    }] : [];
     return cart;
   };
 
@@ -228,6 +301,12 @@ export function createCartBackend({
   };
 
   const tooMany = { code: 'UNDEFINED', message: 'You have reached the maximum amount of items.' };
+  // Saving shipping on a cart over the limit (one add of several lines can get there) fails
+  // when an ADB150 or ADB156 line alone reaches the limit. Other products don't; Admin shows
+  // no product setting that explains it, so this follows observed sandbox behavior.
+  const lineAtLimitOverLimit = ({ lines }) => total(lines) > maxQuantity
+    && lines.some(({ sku, quantity }) => ['ADB150', 'ADB156'].includes(sku)
+      && quantity >= maxQuantity);
 
   const resolvers = {
     STORE_CONFIG_QUERY: () => ({ data: { storeConfig: fixture.storeConfig } }),
@@ -312,6 +391,7 @@ export function createCartBackend({
           });
         }
       });
+      settleShipping(cart);
       return {
         data: {
           addProductsToCart: { cart: cartJson(cartId, cart.lines), user_errors: userErrors },
@@ -348,6 +428,7 @@ export function createCartBackend({
         return failure(field, tooMany.message, 'graphql-no-such-entity');
       }
       cart.coupons = coupons;
+      settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
     UPDATE_PRODUCTS_FROM_CART_MUTATION: ({ cartId, cartItems }) => {
@@ -383,6 +464,7 @@ export function createCartBackend({
       if (!error) cart.lines = requested;
       // Emptying the cart drops its coupons.
       if (!error && requested.length === 0) cart.coupons = [];
+      settleShipping(cart);
       return {
         data: {
           updateCartItems: { cart: cartJson(cartId, requested), errors: error ? [error] : [] },
@@ -390,6 +472,43 @@ export function createCartBackend({
         committed: !error,
         errors: error ? [error] : [],
       };
+    },
+    // Only addresses Commerce accepts are modeled here; checkout-harness.mjs models the rest.
+    // On a cart over the limit with a line at the limit, Commerce saves the address, then
+    // fails.
+    setShippingAddressOnCart: ({ cartId, shippingAddress: { address } }) => {
+      const field = 'setShippingAddressesOnCart';
+      const { cart, error } = cartForUser(cartId, field);
+      if (error) return error;
+      cart.shipping = { country: address.country_code.toUpperCase() };
+      settleShipping(cart);
+      if (lineAtLimitOverLimit(cart)) return { ...failure(field, tooMany.message, 'graphql-input'), committed: true };
+      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+    },
+    // A method Commerce doesn't offer fails, and clears the one selected before.
+    setShippingMethodsOnCart: ({ cartId, shippingMethods }) => {
+      const field = 'setShippingMethodsOnCart';
+      const invalid = (message) => failure(field, message, 'graphql-input');
+      if (shippingMethods.length === 0) return invalid('Required parameter "shipping_methods" is missing');
+      if (shippingMethods.length > 1) return invalid('You cannot specify multiple shipping methods.');
+      const { cart, error } = cartForUser(cartId, field);
+      if (error) return error;
+      if (cart.lines.length === 0) return invalid("The shipping method can't be set for an empty cart. Add an item to cart and try again.");
+      if (!cart.shipping) return invalid('The shipping address is missing. Set the address and try again.');
+      const [{ carrier_code: carrier, method_code: method }] = shippingMethods;
+      if (!ratesFor(cart, cart.lines).some(({ carrier_code: c, method_code: m }) => c === carrier
+        && m === method)) {
+        cart.method = null;
+        return {
+          ...failure(field, `Carrier with such method not found: ${carrier}, ${method}`, 'graphql-no-such-entity'),
+          committed: true,
+        };
+      }
+      if (lineAtLimitOverLimit(cart)) {
+        return invalid(`The shipping information was unable to be saved. Error: "${tooMany.message}"`);
+      }
+      cart.method = carrier;
+      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
   };
 
