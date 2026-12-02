@@ -4,7 +4,8 @@ import { buildArguments, selectSpecification } from './invocation.mjs';
 import { parseOptions } from './policy.mjs';
 import {
   addressKey, addressSaveFlag, cartAmountsAreValid, checkoutFieldIds, displayedAmount, fieldValues,
-  isOrderMutation, orderEmailProblems, renderedCartMismatches, renderedFormMismatches,
+  checkoutSaveOperation, isOrderMutation, orderCheckoutProblems, orderEmailProblems,
+  renderedCartMismatches, renderedFormMismatches,
   savedAddressKey, serverAddressBook, serverAddresses, serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
@@ -394,6 +395,38 @@ test('an order request is judged against the email shown when it was issued', ()
   assert.deepEqual(orderEmailProblems({ ...order, field: null, cartEmail: 'old@example.invalid' }), []);
 });
 
+test('checkout order checks detect pending saves and changed methods without inventing server data', () => {
+  const order = {
+    checkoutSaves: [],
+    form: {},
+    shippingMethod: 'flat - flat',
+    paymentMethod: 'checkmo',
+    cart: { shipping: { code: 'flat - flat' }, payment: 'checkmo' },
+  };
+  assert.deepEqual(orderCheckoutProblems(order), []);
+  assert.deepEqual(
+    orderCheckoutProblems({ ...order, checkoutSaves: ['shippingaddress'] }),
+    ['shippingaddress save in flight'],
+  );
+  assert.deepEqual(
+    orderCheckoutProblems({ ...order, cart: { shipping: null, payment: 'banktransfer' } }),
+    ['shipping method differs', 'payment method differs'],
+  );
+  assert.deepEqual(orderCheckoutProblems({ ...order, cart: {} }), []);
+  assert.deepEqual(orderCheckoutProblems({
+    ...order, combinedPayment: true, cart: { payment: 'banktransfer' },
+  }), []);
+});
+
+test('checkout save detection excludes queries and recognizes mutation variants', () => {
+  assert.equal(checkoutSaveOperation('mutation setShippingAddressesOnCart { x }'), 'shippingaddress');
+  assert.equal(checkoutSaveOperation('mutation SET_BILLING_ADDRESS_ON_CART { x }'), 'billingaddress');
+  assert.equal(checkoutSaveOperation('mutation SET_SHIPPING_METHODS_ON_CART { x }'), 'shippingmethod');
+  assert.equal(checkoutSaveOperation('mutation setPaymentMethodOnCart { x }'), 'paymentmethod');
+  assert.equal(checkoutSaveOperation('query setShippingMethodsOnCart { x }'), null);
+  assert.equal(checkoutSaveOperation('mutation setGuestEmailOnCart { x }'), null);
+});
+
 test('campaign reporting counts Place order requests blocked on each page', () => {
   const report = createRunReport('trace-0.bin');
   const row = (page, blockedOrderCount) => ({
@@ -410,6 +443,61 @@ test('campaign reporting counts Place order requests blocked on each page', () =
   assert.equal(result.blockedOrders, 3);
   assert.equal(result.mutations, 4);
   assert.equal(result.orderAttempts, 0);
+});
+
+test('campaign race coverage counts each blocked request once and retains later response data', () => {
+  const report = createRunReport('trace-0.bin');
+  const row = (cart) => ({
+    index: 0,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action: { Custom: { name: 'fuzzCheckoutThenPlaceOrder', arguments: ['address', 'shipping_city'] } },
+      snapshots: [{
+        name: 'backend',
+        value: {
+          page: 'page', blockedOrderCount: 1, blockedOrders: [{ at: 5, kind: 'address', cart }],
+        },
+      }],
+      violations: [],
+    },
+  });
+  recordTraceState(report, row({}));
+  recordTraceState(report, row({ shippingAddress: { city: 'Austin' }, payment: 'checkmo' }));
+  recordTraceState(report, row({}));
+  const result = combineRunReports([report]);
+  assert.deepEqual(result.checkoutRaceOrders, {
+    address: 1, method: 0, addressKnown: 1, methodKnown: 1,
+  });
+  assert.equal(result.mutations, 3);
+});
+
+test('checkout race violations report the concrete mismatch', () => {
+  const report = createRunReport('trace-0.bin');
+  recordTraceState(report, {
+    index: 1,
+    metadata: {
+      state: { url: 'http://localhost:3000/checkout' },
+      action: null,
+      snapshots: [{
+        name: 'backend',
+        value: {
+          page: 'page',
+          blockedOrderCount: 1,
+          blockedOrders: [{
+            at: 5,
+            kind: 'method',
+            form: {},
+            checkoutSaves: [],
+            shippingMethod: null,
+            paymentMethod: 'checkmo',
+            cart: { payment: null },
+          }],
+        },
+      }],
+      violations: [{ name: 'placeOrderUsesShownCheckout', violation: {} }],
+    },
+  });
+  assert.equal(combineRunReports([report]).violations[0].message, 'method: payment method differs');
 });
 
 test('campaign reporting counts distinct inputs, repeated violations, resets and order attempts', () => {

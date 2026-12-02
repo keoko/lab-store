@@ -14,6 +14,37 @@ export const toggleSelectors = [
   '.checkout__billing-form input[type="checkbox"][name="saveAddressBook"]',
 ];
 
+export function captureCheckoutForm(document) {
+  const visible = (element) => element && !element.disabled
+    && !element.closest('[hidden], [inert]') && element.getBoundingClientRect().height > 0;
+  const shown = (selector) => [...document.querySelectorAll(selector)].some(visible);
+  const address = (kind) => {
+    if (!visible(document.getElementById(`${kind}_firstname`))) return null;
+    const value = (field) => document.getElementById(`${kind}_${field}`)?.value ?? '';
+    const region = document.getElementById(`${kind}_region`);
+    const scope = `.checkout__${kind}-form`;
+    return {
+      ...Object.fromEntries(['firstname', 'lastname', 'company', 'city', 'postcode',
+        'telephone', 'vat_id'].map((field) => [field, value(field)])),
+      street: [value('street'), value('street_multiline_2')],
+      country: value('country_code'),
+      region: region?.tagName === 'SELECT' ? region.value.split(',')[0] : region?.value ?? '',
+      regionIsCode: region?.tagName === 'SELECT',
+      valid: [...document.querySelectorAll(`${scope} input, ${scope} select`)]
+        .every((element) => element.validity.valid
+          && !(element.getAttribute('aria-required') === 'true' && element.value === ''))
+        && !shown(`${scope} .dropin-field__hint--error`),
+    };
+  };
+  const email = document.getElementById('customer-email');
+  return {
+    email: visible(email) ? { value: email.value, valid: email.validity.valid } : null,
+    shipping: address('shipping'),
+    billing: address('billing'),
+    billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
+  };
+}
+
 export function fieldValues(id) {
   if (!checkoutFieldIds.includes(id)) return [];
   if (id === 'customer-email') {
@@ -286,6 +317,33 @@ export function orderEmailProblems(order) {
   if (order.emailSaves > 0) problems.push('email save in flight');
   if (order.field !== null && order.cartEmailKnown
     && formText(order.field) !== formText(order.cartEmail)) problems.push('cart email differs');
+  return problems;
+}
+
+// Only checkout saves can race the order. Ignore queries and unrelated mutations.
+export function checkoutSaveOperation(text) {
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text.replace(/\+/g, ' '));
+  } catch {
+    // Keep the original request when it is not URL encoded.
+  }
+  if (!/\bmutation\b/i.test(decoded)) return null;
+  const compact = decoded.replace(/[_\s]/g, '').toLowerCase();
+  return ['shippingaddress', 'billingaddress', 'shippingmethod', 'paymentmethod']
+    .find((kind) => compact.includes(`set${kind}`)) || null;
+}
+
+export function orderCheckoutProblems(order) {
+  const problems = (order.checkoutSaves || []).map((name) => `${name} save in flight`);
+  const server = order.cart || {};
+  const form = order.form || {};
+  const withoutEmail = { ...form, email: null };
+  problems.push(...renderedFormMismatches(withoutEmail, server));
+  if (order.shippingMethod !== null && 'shipping' in server
+    && order.shippingMethod !== (server.shipping?.code ?? null)) problems.push('shipping method differs');
+  if (!order.combinedPayment && order.paymentMethod !== null && 'payment' in server
+    && order.paymentMethod !== server.payment) problems.push('payment method differs');
   return problems;
 }
 

@@ -1,6 +1,7 @@
 import { extract } from '@antithesishq/bombadil/browser';
 import {
-  addressSaveFlag, isOrderMutation, serverAddressBook, serverAddresses, serverCart,
+  addressSaveFlag, captureCheckoutForm, checkoutSaveOperation, isOrderMutation,
+  serverAddressBook, serverAddresses, serverCart,
 } from './checkout-fuzz-policy.mjs';
 import { checkoutMode } from './checkout-policy.mjs';
 
@@ -111,6 +112,9 @@ export function backendProbe(window) {
     emailSaves: 0,
     // Cart emails reported by responses, stamped with the response's arrival time.
     cartEmails: [],
+    cartHistory: {},
+    checkoutSaves: {},
+    orderIntent: null,
     blockedOrders: [],
     blockedOrderCount: 0,
   };
@@ -151,8 +155,17 @@ export function backendProbe(window) {
     probe.blockedOrders.push({
       at: window.performance.now(),
       operation: operationName(args),
+      combinedPayment: /set_?payment_?method_?and_?place_?order/i.test(
+        `${String(args[0]?.url || args[0])}\n${typeof args[1]?.body === 'string' ? args[1].body : ''}`,
+      ),
       emailSaves: probe.emailSaves,
       field: field && field.getBoundingClientRect().height > 0 ? field.value : null,
+      checkoutSaves: Object.keys(probe.checkoutSaves),
+      ...(probe.orderIntent || {
+        form: captureCheckoutForm(document),
+        shippingMethod: document.querySelector('input[name="shipping-method"]:checked')?.value ?? null,
+        paymentMethod: document.querySelector('input[name="payment-method"]:checked')?.value ?? null,
+      }),
     });
     if (probe.blockedOrders.length > 10) probe.blockedOrders.shift();
     return new window.Response(JSON.stringify({
@@ -165,6 +178,9 @@ export function backendProbe(window) {
     probe.inFlight += 1;
     const emailSave = graphql && /setGuestEmail/i.test(operationName(args));
     if (emailSave) probe.emailSaves += 1;
+    const requestBody = typeof args[1]?.body === 'string' ? args[1].body : '';
+    const save = graphql && checkoutSaveOperation(`${String(args[0]?.url || args[0])}\n${requestBody}`);
+    if (save) probe.checkoutSaves[save] = (probe.checkoutSaves[save] || 0) + 1;
     if (graphql) checkSaveFlag(args);
     try {
       const response = await original.apply(window, args);
@@ -185,6 +201,10 @@ export function backendProbe(window) {
           const cart = serverCart(body);
           Object.entries(cart).forEach(([key, value]) => {
             if (!probe.cart[key] || probe.cart[key].at <= at) probe.cart[key] = { at, value };
+            const history = probe.cartHistory[key] || [];
+            history.push({ at, value });
+            if (history.length > 100) history.shift();
+            probe.cartHistory[key] = history;
           });
           if ('email' in cart) {
             probe.cartEmails.push({ at, value: cart.email });
@@ -211,6 +231,10 @@ export function backendProbe(window) {
     } finally {
       probe.inFlight -= 1;
       if (emailSave) probe.emailSaves -= 1;
+      if (save) {
+        probe.checkoutSaves[save] -= 1;
+        if (!probe.checkoutSaves[save]) delete probe.checkoutSaves[save];
+      }
       if (graphql) probe.lastResponseAt = window.performance.now();
     }
   };

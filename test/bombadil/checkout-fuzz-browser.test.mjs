@@ -40,7 +40,7 @@ test('sign-out cart property detects a failed merge but permits a matching merge
 async function runProbeFixture(context, {
   graphql, markup = '', afterResponse = '', properties, path = '/',
   requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
-  specificationPath = specification,
+  specificationPath = specification, actionSource = '',
 }) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
@@ -83,7 +83,7 @@ async function runProbeFixture(context, {
     const pause = registerCustomAction('testPause', async (_document, window) => {
       await new Promise(resolve => window.setTimeout(resolve, 100));
     });
-    export const tick = actions(() => [pause()]);
+    ${actionSource || 'export const tick = actions(() => [pause()]);'}
   `);
   const result = await new Promise((resolve) => {
     const child = spawn(binary, [
@@ -104,6 +104,7 @@ async function runProbeFixture(context, {
     ...result,
     received,
     backend: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'backend')?.value),
+    actionNames: rows.map((row) => row.metadata.action?.Custom?.name).filter(Boolean),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
@@ -535,6 +536,137 @@ test('an order request after the server kept another email fails', {
   });
   assert.equal(result.code, 2, result.output);
   assert.deepEqual(result.violations, ['placeOrderUsesShownEmail']);
+});
+
+async function checkCheckoutOrderRace(context, { street = '100 Test Street', pending = false, payment = 'checkmo' }) {
+  const saved = {
+    firstname: 'Bombadil',
+    lastname: 'Test',
+    street: ['100 Test Street'],
+    city: 'Austin',
+    postcode: '78758',
+    telephone: '2025550100',
+    country: { code: 'US' },
+    region: { code: 'TX', label: 'Texas' },
+  };
+  const input = (id, value) => `<input id="shipping_${id}" value="${value}" aria-required="true">`;
+  const save = 'mutation setShippingAddressesOnCart { x }';
+  const order = 'mutation placeOrder { placeOrder { orderV2 { number } } }';
+  const serverCart = (address) => ({
+    data: {
+      cart: {
+        shipping_addresses: [{
+          ...address,
+          selected_shipping_method: {
+            carrier_code: 'flatrate', method_code: 'flatrate',
+          },
+        }],
+        selected_payment_method: { code: 'checkmo' },
+      },
+    },
+  });
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    requestBody: 'query GUEST_CART_QUERY { x }',
+    graphql: pending ? [serverCart(saved), serverCart({ ...saved, street: ['101 Test Street'] })]
+      : serverCart(saved),
+    markup: `<div class="checkout__shipping-form">
+      ${input('firstname', 'Bombadil')}${input('lastname', 'Test')}${input('street', street)}
+      ${input('city', 'Austin')}${input('postcode', '78758')}${input('telephone', '2025550100')}
+      <select id="shipping_country_code"><option value="US">United States</option></select>
+      <select id="shipping_region"><option value="TX,57">Texas</option></select></div>
+      <input type="radio" name="shipping-method" value="flatrate - flatrate" checked>
+      <input type="radio" name="payment-method" value="${payment}" checked>`,
+    afterResponse: `${pending ? `fetch('/graphql', { method: 'POST', body: ${JSON.stringify(save)} });` : ''}
+      await fetch('/graphql', { method: 'POST', body: ${JSON.stringify(order)} });`,
+    properties: ['placeOrderUsesShownCheckout'],
+    timeLimit: '6s',
+  });
+  assert.ok(result.backend.some((value) => value?.blockedOrderCount === 1), 'The order must be blocked.');
+  assert.ok(result.received.every((body) => !/placeOrder/i.test(body)), 'No order may reach the server.');
+  return result;
+}
+
+test('checkout order race accepts matching address and methods', async (context) => {
+  const result = await checkCheckoutOrderRace(context, {});
+  assert.deepEqual(result.violations, []);
+});
+
+test('checkout order race detects a stale address or method', async (context) => {
+  for (let index = 0; index < 2; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const result = await checkCheckoutOrderRace(context, index === 0
+      ? { street: '101 Test Street' } : { payment: 'banktransfer' });
+    assert.deepEqual(result.violations, ['placeOrderUsesShownCheckout']);
+  }
+});
+
+test('checkout order race detects an in-flight address save', async (context) => {
+  const result = await checkCheckoutOrderRace(context, { pending: true });
+  assert.deepEqual(result.violations, ['placeOrderUsesShownCheckout']);
+  const orders = result.backend.flatMap((entry) => entry?.blockedOrders || []);
+  assert.ok(orders.some((order) => order.cart.shippingAddress?.street[0] === '100 Test Street'));
+  assert.ok(result.backend.some((entry) => entry?.cart?.shippingAddress?.value?.street[0] === '101 Test Street'));
+});
+
+test('address race action edits the form and blocks the resulting order', async (context) => {
+  const actionModule = fileURLToPath(new URL('checkout-race-actions.mjs', import.meta.url));
+  const order = 'mutation placeOrder { placeOrder { orderV2 { number } } }';
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    requestBody: 'query GUEST_CART_QUERY { x }',
+    graphql: {
+      data: {
+        cart: {
+          shipping_addresses: [{
+            firstname: 'Bombadil',
+            lastname: 'Test',
+            street: ['100 Test Street'],
+            city: 'Austin',
+            postcode: '78758',
+            telephone: '2025550100',
+            country: { code: 'US' },
+            region: { code: 'TX', label: 'Texas' },
+          }],
+        },
+      },
+    },
+    markup: `<div class="checkout__shipping-form">
+      <input id="shipping_firstname" value="Bombadil">
+      <input id="shipping_lastname" value="Test">
+      <input id="shipping_street" value="100 Test Street">
+      <input id="shipping_city" value="Austin">
+      <input id="shipping_postcode" value="78758">
+      <input id="shipping_telephone" value="2025550100">
+      <select id="shipping_country_code"><option value="US">United States</option></select>
+      <select id="shipping_region"><option value="TX,57">Texas</option></select></div>
+      <input type="radio" name="payment-method" value="checkmo" checked>
+      <button type="button" class="checkout-place-order__button">Place order</button>`,
+    afterResponse: `document.querySelector('.checkout-place-order__button').onclick = () => {
+      sessionStorage.setItem('fixture-fired', 'true');
+      fetch('/graphql', { method: 'POST', body: ${JSON.stringify(order)} });
+    };
+    sessionStorage.setItem('fixture-ready', 'true');`,
+    properties: ['placeOrderUsesShownCheckout'],
+    actionSource: `
+      import { extract } from '@antithesishq/bombadil/browser';
+      import { checkoutThenPlaceOrder } from ${JSON.stringify(actionModule)};
+      const state = extract(({ window }) => ({
+        ready: !!window.sessionStorage.getItem('fixture-ready'),
+        fired: !!window.sessionStorage.getItem('fixture-fired'),
+      }));
+      export const tick = actions(() => state.current.ready && !state.current.fired
+        ? [checkoutThenPlaceOrder('address', 'shipping_street', '101 Test Street', 0)]
+        : [pause()]);
+    `,
+    timeLimit: '6s',
+  });
+  assert.ok(result.actionNames.includes('fuzzCheckoutThenPlaceOrder'));
+  const blocked = result.backend.flatMap((entry) => entry?.blockedOrders || []);
+  assert.ok(blocked.some((entry) => entry.kind === 'address'
+    && entry.form.shipping.street[0] === '101 Test Street'));
+  assert.deepEqual(result.violations, ['placeOrderUsesShownCheckout']);
+  assert.ok(result.received.every((body) => !/placeOrder/i.test(body)));
 });
 
 test('backend error without visible feedback fails only the feedback property', {

@@ -2,11 +2,12 @@ import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { orderCheckoutProblems } from './checkout-fuzz-policy.mjs';
 
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
   'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'fuzzCheckoutMethod', 'restoreCheckoutFields',
-  'fuzzEmailThenPlaceOrder',
+  'fuzzEmailThenPlaceOrder', 'fuzzCheckoutThenPlaceOrder',
 ]);
 
 export function createRunReport(trace) {
@@ -21,6 +22,7 @@ export function createRunReport(trace) {
     ordersObserved: 0,
     // Highest blocked order request count seen per page.
     blockedOrders: new Map(),
+    checkoutRaceOrders: new Map(),
     inputPairs: new Set(),
     recentInputs: [],
     actionKinds: new Set(),
@@ -49,7 +51,8 @@ export function recordTraceState(report, row) {
     const name = action.Custom?.name || (typeof action === 'string' ? action : Object.keys(action)[0]);
     report.actionKinds.add(name);
     if (mutationNames.has(name)) report.mutations += 1;
-    if (['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutMethod'].includes(name)) {
+    if (['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutMethod',
+      'fuzzCheckoutThenPlaceOrder'].includes(name)) {
       report.inputPairs.add(JSON.stringify(action.Custom.arguments));
       report.recentInputs = [...report.recentInputs, action.Custom.arguments].slice(-5);
     }
@@ -70,13 +73,31 @@ export function recordTraceState(report, row) {
       report.blockedOrders.get(value.page) || 0,
       value.blockedOrderCount,
     ));
+    (value.blockedOrders || []).filter((order) => ['address', 'method'].includes(order.kind))
+      .forEach((order) => {
+        const key = `${value.page}:${order.at}`;
+        const previous = report.checkoutRaceOrders.get(key);
+        const known = order.cart || {};
+        report.checkoutRaceOrders.set(key, {
+          kind: order.kind,
+          addressKnown: Boolean(known.shippingAddress || known.billingAddress)
+            || previous?.addressKnown,
+          methodKnown: ('shipping' in known || 'payment' in known) || previous?.methodKnown,
+        });
+      });
   });
   metadata.violations.forEach((violation) => {
-    const unshown = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')
-      ?.value?.errors?.filter((error) => !error.shown && !error.superseded)
+    const backend = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')?.value;
+    const unshown = backend?.errors?.filter((error) => !error.shown && !error.superseded)
       .map((error) => `${error.operation}: ${error.messages.join(' | ')}`) || [];
-    const details = violation.name === 'backendErrorsAreShown' && unshown.length
-      ? unshown : messages(violation.violation);
+    const checkoutProblems = (backend?.blockedOrders || []).flatMap((order) => (
+      orderCheckoutProblems(order).map((problem) => `${order.kind || 'order'}: ${problem}`)
+    ));
+    let details = messages(violation.violation);
+    if (violation.name === 'backendErrorsAreShown' && unshown.length) details = unshown;
+    if (violation.name === 'placeOrderUsesShownCheckout' && checkoutProblems.length) {
+      details = checkoutProblems;
+    }
     const detail = [...new Set(details)].join('; ') || 'Property condition failed';
     const key = JSON.stringify([violation.name, detail]);
     const entry = report.violations.get(key) || {
@@ -107,6 +128,15 @@ export function combineRunReports(reports, inspectionErrors = []) {
     ordersObserved: reports.reduce((sum, report) => sum + report.ordersObserved, 0),
     blockedOrders: reports.reduce((sum, report) => sum
       + [...report.blockedOrders.values()].reduce((total, count) => total + count, 0), 0),
+    checkoutRaceOrders: reports.flatMap((report) => [...report.checkoutRaceOrders.values()])
+      .reduce((counts, order) => ({
+        ...counts,
+        [order.kind]: counts[order.kind] + 1,
+        addressKnown: counts.addressKnown + Number(Boolean(order.addressKnown)),
+        methodKnown: counts.methodKnown + Number(Boolean(order.methodKnown)),
+      }), {
+        address: 0, method: 0, addressKnown: 0, methodKnown: 0,
+      }),
     forbiddenPaths: [...new Set(reports.flatMap((report) => [...report.paths]
       .filter((path) => !['/cart', '/checkout'].includes(path))))],
     violations: reports.flatMap((report) => [...report.violations.values()]

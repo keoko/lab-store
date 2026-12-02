@@ -82,6 +82,13 @@ async function run() {
     console.info(`Coverage: ${summary.checkoutRuns} runs reached checkout; `
       + `${summary.exploredRuns} runs mutated checkout; ${summary.orderAttempts} order attempts; `
       + `${summary.blockedOrders} Place order requests blocked in the page.`);
+    const race = summary.checkoutRaceOrders;
+    console.info(`Checkout race requests: ${race.address} after address edits, ${race.method} after method edits; `
+      + `${race.addressKnown} had a full server address and ${race.methodKnown} a server method.`);
+    if (!race.address || !race.method) {
+      console.info('Checkout race coverage incomplete for '
+        + `${[!race.address && 'address', !race.method && 'method'].filter(Boolean).join(' and ')} edits.`);
+    }
     console.info(`Report: ${fileURLToPath(new URL('summary.json', directory))}`);
     if (!summary.exploredRuns || summary.inspectionErrors.length
       || summary.orderAttempts || summary.ordersObserved || summary.forbiddenPaths.length

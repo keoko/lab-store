@@ -5,12 +5,15 @@ import {
 import { checkoutExploration } from './checkout-specification.mjs';
 import { backendProbe, checkoutState } from './checkout-state.mjs';
 import {
-  cartAmountsAreValid, checkoutFieldIds, displayedAmount, emailRaceDelays, emailRaceValues,
-  fieldValues, methodRadioNames, orderEmailProblems, renderedCartMismatches,
-  renderedFormMismatches, savedAddressRadioNames, toggleSelectors,
+  captureCheckoutForm, cartAmountsAreValid, checkoutFieldIds, displayedAmount, emailRaceDelays,
+  emailRaceValues, fieldValues, methodRadioNames, orderCheckoutProblems, orderEmailProblems,
+  renderedCartMismatches, renderedFormMismatches, savedAddressRadioNames, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { testGuest } from './checkout-policy.mjs';
 import { filterConsoleErrors } from './console-policy.mjs';
+import {
+  applyEdit, checkoutRaceValues, checkoutThenPlaceOrder, offlinePayments, safePlaceOrderButton,
+} from './checkout-race-actions.mjs';
 
 export {
   noUncaughtExceptions,
@@ -47,6 +50,11 @@ const backend = extract(({ window }) => {
         at: Math.round(order.at),
         cartEmailKnown: Boolean(confirmed),
         cartEmail: confirmed?.value ?? null,
+        cart: Object.fromEntries(Object.entries(probe.cartHistory).flatMap(([key, history]) => {
+          const previous = history.filter((entry) => entry.at <= order.at)
+            .reduce((latest, entry) => (!latest || entry.at >= latest.at ? entry : latest), null);
+          return previous ? [[key, previous.value]] : [];
+        })),
       };
     }),
     blockedOrderCount: probe.blockedOrderCount,
@@ -84,6 +92,8 @@ const campaignState = extract(({ document, window }) => {
   return {
     path: window.location.pathname,
     fields: checkoutFieldIds.filter((id) => visible(document.getElementById(id))),
+    fieldValues: Object.fromEntries(Object.keys(checkoutRaceValues)
+      .map((id) => [id, document.getElementById(id)?.value ?? null])),
     toggles: toggleSelectors.filter((selector) => visible(document.querySelector(selector)?.closest('label')
       || document.querySelector(selector))),
     regions: ['shipping_region', 'billing_region'].flatMap((id) => {
@@ -97,7 +107,7 @@ const campaignState = extract(({ document, window }) => {
     billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
     methods: [...methodRadioNames, ...savedAddressRadioNames].flatMap((name) => [...document.querySelectorAll(`input[name="${name}"]`)]
       .filter((input) => visible(input.closest('label') || input))
-      .map((input) => ({ name, value: input.value }))),
+      .map((input) => ({ name, value: input.value, checked: input.checked }))),
     shippingMethod: document.querySelector('input[name="shipping-method"]:checked')?.value ?? null,
     paymentMethod: document.querySelector('input[name="payment-method"]:checked')?.value ?? null,
     poReference: document.getElementById('reference-number')?.value.trim() ?? '',
@@ -123,37 +133,7 @@ const campaignState = extract(({ document, window }) => {
         total: displayedAmount(document.querySelector('.cart-order-summary__total')?.textContent),
       } : null,
     placeOrderReady: Boolean(visible(document.querySelector('.checkout-place-order__button'))),
-    form: (() => {
-      const shown = (selector) => [...document.querySelectorAll(selector)].some(visible);
-      const address = (kind) => {
-        if (!visible(document.getElementById(`${kind}_firstname`))) return null;
-        const value = (field) => document.getElementById(`${kind}_${field}`)?.value ?? '';
-        const region = document.getElementById(`${kind}_region`);
-        const scope = `.checkout__${kind}-form`;
-        return {
-          ...Object.fromEntries(['firstname', 'lastname', 'company', 'city', 'postcode',
-            'telephone', 'vat_id'].map((field) => [field, value(field)])),
-          street: [value('street'), value('street_multiline_2')],
-          country: value('country_code'),
-          // Region selects use "CODE,id" values; free-text regions hold the label.
-          region: region?.tagName === 'SELECT' ? region.value.split(',')[0] : region?.value ?? '',
-          regionIsCode: region?.tagName === 'SELECT',
-          // The drop-in marks required fields with aria-required and blocks Place order
-          // while one is empty; whitespace-only values pass its validation.
-          valid: [...document.querySelectorAll(`${scope} input, ${scope} select`)]
-            .every((element) => element.validity.valid
-              && !(element.getAttribute('aria-required') === 'true' && element.value === ''))
-            && !shown(`${scope} .dropin-field__hint--error`),
-        };
-      };
-      const email = document.getElementById('customer-email');
-      return {
-        email: visible(email) ? { value: email.value, valid: email.validity.valid } : null,
-        shipping: address('shipping'),
-        billing: address('billing'),
-        billToShipping: document.querySelector(toggleSelectors[0])?.checked ?? null,
-      };
-    })(),
+    form: captureCheckoutForm(document),
     observedOrder: window.sessionStorage.getItem('bombadil-order-number') || '',
     signedIn: document.cookie.includes('auth_dropin_user_token='),
     ready: Boolean(document.querySelector('#customer-email, .checkout__shipping-form input, '
@@ -170,19 +150,6 @@ const campaignState = extract(({ document, window }) => {
     })),
   };
 });
-
-function applyEdit(document, window, id, value) {
-  if (window.location.pathname !== '/checkout' || !fieldValues(id).includes(value)) return false;
-  const element = document.getElementById(id);
-  if (!element || element.disabled || element.closest('[hidden], [inert]')) return false;
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-  element.focus();
-  setter.call(element, value);
-  element.dispatchEvent(new window.Event('input', { bubbles: true }));
-  element.dispatchEvent(new window.Event('change', { bubbles: true }));
-  element.blur();
-  return true;
-}
 
 const edit = registerCustomAction('fuzzCheckoutField', async (document, window, id, value) => {
   applyEdit(document, window, id, value);
@@ -258,23 +225,6 @@ const pause = registerCustomAction('waitForCheckoutFuzz', async (_document, wind
   await new Promise((resolve) => { window.setTimeout(resolve, 250); });
 });
 
-// Offline payment methods, which place the order with a single GraphQL mutation. Hosted
-// card fields (Payment Services) submit outside the page's fetch and are never clicked.
-const offlinePayments = ['checkmo', 'banktransfer', 'cashondelivery', 'purchaseorder', 'free'];
-
-// The Place order button, only while clicking it cannot place an order: the probe answers
-// order requests in the page (its fetch wrapper is live and blocking), an offline payment
-// is selected, and the button is the drop-in's plain button rather than a form submit.
-function safePlaceOrderButton(document, window) {
-  const probe = window.bombadilFetchProbe;
-  const button = document.querySelector('.checkout-place-order__button');
-  const safe = window.location.pathname === '/checkout' && probe?.blockOrders === true
-    && typeof probe.fetch === 'function' && window.fetch === probe.fetch
-    && offlinePayments.includes(document.querySelector('input[name="payment-method"]:checked')?.value)
-    && button && button.type === 'button' && !button.form && !button.disabled;
-  return safe ? button : null;
-}
-
 // Types a guest email and clicks Place order `delay` ms later, the way a shopper who edits
 // the email and goes straight for the button would (the edit blurs the field, which starts
 // the drop-in's email save immediately). It then holds until the order request is issued
@@ -328,6 +278,22 @@ export const checkoutMutations = weighted([
       ? emailRaceValues.flatMap((value) => emailRaceDelays
         .map((delay) => emailThenPlaceOrder(value, delay)))
       : [];
+  }).when(exploring)],
+  [15, actions(() => {
+    const {
+      path, fields, fieldValues: currentValues, methods, placeOrderReady, paymentMethod,
+    } = campaignState.current;
+    if (path !== '/checkout' || !placeOrderReady || !offlinePayments.includes(paymentMethod)) return [];
+    const addresses = fields.filter((id) => checkoutRaceValues[id])
+      .flatMap((id) => checkoutRaceValues[id].filter((value) => value !== currentValues[id])
+        .flatMap((value) => emailRaceDelays
+          .map((delay) => checkoutThenPlaceOrder('address', id, value, delay))));
+    const choices = methods.filter(({ name, value, checked }) => !checked
+      && methodRadioNames.includes(name)
+      && (name !== 'payment-method' || offlinePayments.includes(value)))
+      .flatMap(({ name, value }) => emailRaceDelays
+        .map((delay) => checkoutThenPlaceOrder('method', name, value, delay)));
+    return [...addresses, ...choices];
   }).when(exploring)],
   [5, actions(() => [pause()])],
 ]);
@@ -430,6 +396,9 @@ export const placeOrderReflectsServer = always(() => {
 // moment they are issued; a save in flight races the order on the server.
 export const placeOrderUsesShownEmail = always(() => backend.current.blockedOrders
   .every((order) => orderEmailProblems(order).length === 0));
+
+export const placeOrderUsesShownCheckout = always(() => backend.current.blockedOrders
+  .every((order) => orderCheckoutProblems(order).length === 0));
 
 // Signed-in customers check out without the guest email field.
 export const signedInCheckoutHasNoEmail = always(() => campaignState.current.path !== '/checkout'

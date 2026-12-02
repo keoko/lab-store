@@ -183,7 +183,7 @@ exercise fresh starting states. No fixed number of tests or coverage is promised
 
 **Campaigns never place orders.** `--allow-order` and `--verify-order-data` are
 rejected with `--fuzz`. No generic clicks, keyboard submits or hosted payments
-are generated. The one Place order click (`fuzzEmailThenPlaceOrder`, below) happens
+are generated. Place order clicks (`fuzzEmailThenPlaceOrder` and `fuzzCheckoutThenPlaceOrder`, below) happen
 only while the probe's fetch wrapper is live on the page and answers every order
 request (any GraphQL mutation naming `placeOrder`, `setPaymentMethodAndPlaceOrder`
 or `placeNegotiableQuoteOrder`, or any GraphQL POST whose body it cannot read; queries
@@ -288,6 +288,20 @@ these selections with the cart the server returns (any cart response counts):
   equal to the visible email. The drop-in saves the email on blur without a pending
   flag, so a click right after editing the email may race the save on the server.
   The campaign summary counts blocked Place order requests.
+- `placeOrderUsesShownCheckout`: `fuzzCheckoutThenPlaceOrder` edits a shipping or
+  billing street/city or selects a shipping or offline payment method, then
+  clicks Place order 0, 0.5 or 3 seconds later if the safety guard still permits it.
+  At each blocked request, visible valid address fields and selected methods are
+  compared with the latest applicable cart responses received before the request.
+  A shipping/billing address or shipping/payment method save still in flight
+  also fails: it could race the order. The comparison is inconclusive where no
+  full address or method was reported on that page. Payment is not compared with
+  the preceding cart when the order mutation itself sets the payment method.
+  This uses observed responses, not an independent read of backend state; a
+  response received before the request is not proof of the server state at that
+  instant. The summary counts blocked race requests by edit type and indicates
+  how many had address or method data to compare. A type with zero blocked
+  requests is inconclusive, even if the campaign exits cleanly.
 
 A five-minute live campaign with free/flat-rate shipping and four offline payment
 methods clicked every method and found no mismatches (67 states with a saved
