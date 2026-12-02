@@ -19,6 +19,9 @@ import {
 import { addressControlProblems, captureAddressControls } from './checkout-address-policy.mjs';
 import { chooseCountry, readCountryRules } from './checkout-address-actions.mjs';
 import { feedbackContext } from './checkout-feedback-policy.mjs';
+import {
+  addressThenShippingMethod, methodReadbackState, pendingMethodRejections, verifyRejectedMethod,
+} from './checkout-method-actions.mjs';
 
 export {
   noUncaughtExceptions,
@@ -158,6 +161,28 @@ const campaignState = extract(({ document, window }) => {
   };
 });
 
+const rejectedMethodChecks = extract(({ window }) => ({
+  page: backendProbe(window).page,
+  ...methodReadbackState(window),
+  pending: window.sessionStorage.getItem('bombadil-checkout-prepared')
+    ? pendingMethodRejections(window).map(({ at }) => at) : [],
+  addressMethodRaces: backendProbe(window).addressMethodRaces || [],
+}));
+
+export const rejectedMethodsMatchFreshCart = always(() => rejectedMethodChecks.current.checks
+  .every((check) => check.differences.length === 0));
+
+export const rejectedMethodReadbackCompletes = always(() => {
+  const { page, pending, error } = rejectedMethodChecks.current;
+  if (error) return false;
+  return eventually(() => rejectedMethodChecks.current.page !== page
+    || pending.every((at) => rejectedMethodChecks.current.checked.includes(at))).within(20, 'seconds');
+});
+
+export const rejectedMethodReadbacks = actions(() => [verifyRejectedMethod()])
+  .when(() => rejectedMethodChecks.current.pending.length > 0
+    && !rejectedMethodChecks.current.running);
+
 const edit = registerCustomAction('fuzzCheckoutField', async (document, window, id, value) => {
   applyEdit(document, window, id, value);
 });
@@ -259,9 +284,11 @@ const emailThenPlaceOrder = registerCustomAction('fuzzEmailThenPlaceOrder', asyn
   }
 });
 
-const exploring = () => checkoutState.current.prepared && !checkoutState.current.attempted;
+const exploring = () => checkoutState.current.prepared && !checkoutState.current.attempted
+  && !rejectedMethodChecks.current.running && !rejectedMethodChecks.current.pending.length;
 
-export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.current.prepared);
+export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.current.prepared
+  && !rejectedMethodChecks.current.running && !rejectedMethodChecks.current.pending.length);
 
 export const checkoutMutations = weighted([
   [3, actions(() => {
@@ -279,6 +306,18 @@ export const checkoutMutations = weighted([
     .map((selector) => toggle(selector))).when(exploring)],
   [3, actions(() => campaignState.current.methods
     .map(({ name, value }) => method(name, value))).when(exploring)],
+  [8, actions(() => {
+    const {
+      path, fields, fieldValues: values, methods,
+    } = campaignState.current;
+    if (path !== '/checkout') return [];
+    return fields.filter((id) => id.startsWith('shipping_') && checkoutRaceValues[id])
+      .flatMap((id) => checkoutRaceValues[id].filter((value) => value !== values[id])
+        .flatMap((value) => methods.filter(({ name, checked }) => (
+          name === 'shipping-method' && !checked
+        )).flatMap(({ value: choice }) => emailRaceDelays
+          .map((delay) => addressThenShippingMethod(id, value, choice, delay)))));
+  }).when(exploring)],
   [2, actions(() => campaignState.current.regions
     .map(({ id, value }) => region(id, value))).when(exploring)],
   [2, actions(() => (campaignState.current.path === '/checkout' ? [restore()] : [])).when(exploring)],

@@ -328,6 +328,29 @@ these selections with the cart the server returns (any cart response counts):
   instant. The summary counts blocked race requests by edit type and indicates
   how many had address or method data to compare. A type with zero blocked
   requests is inconclusive, even if the campaign exits cleanly.
+- `rejectedMethodsMatchFreshCart`: after a rejected shipping/payment method save,
+  a low-level, uncached `BombadilRejectedMethodCart` query independently reads the
+  guest cart or `customerCart` from Commerce. The offered shipping methods, checked
+  shipping/payment selections, Shipping amount and Total must agree with that read.
+  A checked shipping method must also still be available. There is no rejected-save
+  exemption and no fallback to the page's stale cart responses or drop-in cache.
+- `rejectedMethodReadbackCompletes`: the independent check must complete within
+  20 seconds; failed, incomplete or unsettled reads are failures, not passing coverage.
+  The read action has a 15-second deadline. Campaign mutations/navigation pause
+  while checking, pending saves and debounces settle first, and any read overlapping
+  a further input change or page request is discarded and repeated within the deadline.
+  These checks start after the initial checkout preparation.
+
+`fuzzAddressThenShippingMethod` edits a shipping street/city and clicks an offered,
+enabled shipping method 0, 0.5 or 3 seconds later. It re-queries the radio after the
+delay; it never enables or forces a disabled method, and it never clicks Place order.
+This complements the existing country action and exposes method choices made while
+address updates are pending. Traces record the address saves outstanding at the click.
+The campaign summary counts these clicks separately from order races and counts
+successful independent rejected-method checks. Zero fresh checks means the campaign
+did not cover the rejected-method invariant, even if it exits cleanly.
+Each check retains the fresh available methods and selected methods/amounts alongside
+the visible checkout values, so a mismatch can be investigated without the page cache.
 
 A five-minute live campaign with free/flat-rate shipping and four offline payment
 methods clicked every method and found no mismatches (67 states with a saved

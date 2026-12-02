@@ -54,7 +54,7 @@ async function runProbeFixture(context, {
   const received = [];
   let served = 0;
   const server = createServer((request, response) => {
-    const module = request.url.match(/^\/scripts\/__dropins__\/(storefront-account|tools)\/([\w/.-]+)$/);
+    const module = request.url.match(/^\/scripts\/__dropins__\/(storefront-account|storefront-checkout|tools)\/([\w/.-]+)$/);
     if (module && !module[2].split('/').includes('..')) {
       const file = new URL(`node_modules/@dropins/${module[1]}/${module[2]}`, root);
       readFile(file).then((content) => {
@@ -131,6 +131,7 @@ async function runProbeFixture(context, {
     actionNames: rows.map((row) => row.metadata.action?.Custom?.name).filter(Boolean),
     states: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'campaignState')?.value),
     progress: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'progress')?.value),
+    methodChecks: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'rejectedMethodChecks')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
@@ -524,6 +525,264 @@ const fixtureAddress = (city) => ({
   company: null,
 });
 
+const methodFixtureCart = (paid = false) => ({
+  is_virtual: false,
+  prices: { grand_total: { value: paid ? 15 : 10 } },
+  selected_payment_method: { code: 'checkmo' },
+  shipping_addresses: [{
+    selected_shipping_method: {
+      carrier_code: paid ? 'flatrate' : 'freeshipping',
+      method_code: paid ? 'flatrate' : 'freeshipping',
+      amount: { value: paid ? 5 : 0 },
+    },
+    available_shipping_methods: [{
+      available: true,
+      carrier_code: paid ? 'flatrate' : 'freeshipping',
+      method_code: paid ? 'flatrate' : 'freeshipping',
+    }],
+  }],
+});
+
+const methodFixtureMarkup = `
+  <script>sessionStorage.setItem('bombadil-checkout-prepared', String(Date.now()));</script>
+  <input id="shipping_city" value="Austin">
+  <label><input type="radio" name="shipping-method" value="freeshipping - freeshipping" checked>
+    Free</label>
+  <label><input type="radio" name="payment-method" value="checkmo" checked>Check</label>
+  <div class="cart-order-summary__total">Total $10.00</div>
+  <span class="checkout-estimate-shipping__price">$0.00</span>`;
+
+const methodActionSource = `
+  import { pendingMethodRejections, methodReadbackState, verifyRejectedMethod }
+    from ${JSON.stringify(fileURLToPath(new URL('checkout-method-actions.mjs', import.meta.url)))};
+  import { extract } from '@antithesishq/bombadil/browser';
+  const progress = extract(({window}) => ({
+    pending: pendingMethodRejections(window).length,
+    running: methodReadbackState(window).running,
+  }));
+  export const tick = actions(() => progress.current.pending && !progress.current.running
+    ? [verifyRejectedMethod()] : [pause()]);
+`;
+
+test('rejected methods are compared with independent Commerce reads, not the stale page cart', async (context) => {
+  const cases = [
+    { fresh: methodFixtureCart(), failed: false },
+    { fresh: methodFixtureCart(), failed: false, customer: true },
+    { fresh: methodFixtureCart(true), failed: true },
+    {
+      fresh: {
+        ...methodFixtureCart(true),
+        shipping_addresses: [{
+          ...methodFixtureCart(true).shipping_addresses[0], selected_shipping_method: null,
+        }],
+      },
+      failed: true,
+    },
+  ];
+  for (let index = 0; index < cases.length; index += 1) {
+    const { fresh, failed, customer = false } = cases[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      path: '/checkout',
+      timeLimit: '7s',
+      properties: ['rejectedMethodsMatchFreshCart', 'rejectedMethodReadbackCompletes'],
+      requestBody: 'mutation setShippingMethodsOnCart { x }',
+      markup: methodFixtureMarkup,
+      pageScript: `
+        import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+        setEndpoint(location.origin + '/graphql');
+        document.cookie = ${JSON.stringify(customer
+    ? 'auth_dropin_user_token=fixture-token; path=/'
+    : 'DROPIN__CART__CART-ID=fixture-cart; path=/')};
+      `,
+      graphql: (source) => {
+        if (source.includes('BombadilRejectedMethodCart')) {
+          return { data: { [customer ? 'customerCart' : 'cart']: fresh } };
+        }
+        if (source.includes('GUEST_CART_QUERY')) return { data: { cart: methodFixtureCart() } };
+        return { errors: [{ message: 'Shipping method is unavailable.' }] };
+      },
+      afterResponse: `await fetch('/graphql', {
+        method: 'POST', body: 'query GUEST_CART_QUERY { x }',
+      });`,
+      actionSource: methodActionSource,
+    });
+    assert.equal(result.violations.includes('rejectedMethodsMatchFreshCart'), failed, result.output);
+    assert.equal(result.violations.includes('rejectedMethodReadbackCompletes'), false, result.output);
+    assert.equal(result.methodChecks.at(-1).checks.length, 1);
+    assert.equal(
+      result.backend.at(-1).cart.grandTotal.value,
+      10,
+      'The independent read must not overwrite the stale page cart observation.',
+    );
+    const reads = result.received.filter((source) => source.includes('BombadilRejectedMethodCart'));
+    assert.equal(reads.length, 1);
+    if (customer) assert.match(JSON.parse(reads[0]).query, /customerCart/);
+    else assert.equal(JSON.parse(reads[0]).variables.id, 'fixture-cart');
+    assert.equal(result.report.rejectedMethodChecks, 1);
+  }
+});
+
+test('failed independent method reads are incomplete coverage, not a matching checkout', async (context) => {
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '6s',
+    properties: ['rejectedMethodsMatchFreshCart', 'rejectedMethodReadbackCompletes'],
+    requestBody: 'mutation setPaymentMethodOnCart { x }',
+    markup: methodFixtureMarkup,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+    `,
+    graphql: { errors: [{ message: 'Read failed.' }] },
+    actionSource: methodActionSource,
+  });
+  assert.deepEqual(result.violations, ['rejectedMethodReadbackCompletes']);
+  assert.equal(result.methodChecks.at(-1).checks.length, 0);
+  assert.match(result.methodChecks.at(-1).error, /read failed|Read failed/i);
+  assert.equal(result.report.rejectedMethodChecks, 0);
+});
+
+test('an independent method read that hangs fails within its deadline without starting another read', async (context) => {
+  let reads = 0;
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '19s',
+    properties: ['rejectedMethodsMatchFreshCart', 'rejectedMethodReadbackCompletes'],
+    requestBody: 'mutation setShippingMethodsOnCart { x }',
+    markup: methodFixtureMarkup,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+    `,
+    graphql: async (source) => {
+      if (source.includes('BombadilRejectedMethodCart')) {
+        reads += 1;
+        await new Promise((resolve) => { setTimeout(resolve, 17000); });
+        return { data: { cart: methodFixtureCart() } };
+      }
+      return { errors: [{ message: 'Shipping method is unavailable.' }] };
+    },
+    actionSource: methodActionSource,
+  });
+  assert.deepEqual(result.violations, ['rejectedMethodReadbackCompletes']);
+  assert.equal(reads, 1);
+  assert.equal(result.methodChecks.at(-1).checks.length, 0);
+  assert.match(result.methodChecks.at(-1).error, /15 seconds/);
+});
+
+test('an address update during independent method readback discards that read and checks again', async (context) => {
+  let reads = 0;
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '8s',
+    properties: ['rejectedMethodsMatchFreshCart', 'rejectedMethodReadbackCompletes'],
+    requestBody: 'mutation setShippingMethodsOnCart { x }',
+    markup: methodFixtureMarkup,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+    `,
+    graphql: async (source) => {
+      if (source.includes('BombadilRejectedMethodCart')) {
+        reads += 1;
+        const cart = methodFixtureCart(reads > 1);
+        await new Promise((resolve) => { setTimeout(resolve, 600); });
+        return { data: { cart } };
+      }
+      if (source.includes('setShippingAddress')) return { data: { cart: methodFixtureCart(true) } };
+      return { errors: [{ message: 'Shipping method is unavailable.' }] };
+    },
+    afterResponse: `
+      const timer = setInterval(() => {
+        if (!window.bombadilFetchProbe.methodReadback?.reads) return;
+        clearInterval(timer);
+        setTimeout(async () => {
+          const city = document.getElementById('shipping_city');
+          city.value = 'Bombadil';
+          city.dispatchEvent(new Event('input', { bubbles: true }));
+          await fetch('/graphql', {method:'POST', body:'mutation setShippingAddressOnCart { x }'});
+          const method = document.querySelector('input[name="shipping-method"]');
+          method.value = 'flatrate - flatrate';
+          document.querySelector('.cart-order-summary__total').textContent = 'Total $15.00';
+          document.querySelector('.checkout-estimate-shipping__price').textContent = '$5.00';
+        }, 100);
+      }, 20);
+    `,
+    actionSource: methodActionSource,
+  });
+  assert.deepEqual(result.violations, [], result.output);
+  assert.ok(reads >= 2, 'A read overlapping an address update must be discarded.');
+  assert.equal(result.methodChecks.at(-1).checks.length, 1);
+});
+
+test('shipping-method race action edits the address before clicking with an address request outstanding', async (context) => {
+  const actionsModule = fileURLToPath(new URL('checkout-method-actions.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '7s',
+    properties: ['campaignNeverPlacesOrders', 'rejectedMethodReadbackCompletes'],
+    graphql: { data: {} },
+    markup: `<input id="shipping_city" value="Austin">
+      <label><input type="radio" name="shipping-method" value="freeshipping - freeshipping" checked>Free</label>
+      <label><input type="radio" name="shipping-method" value="flatrate - flatrate">Flat</label>`,
+    pageScript: `
+      window.fixtureClicks = 0;
+      document.getElementById('shipping_city').addEventListener('input', () => {
+        fetch('/graphql', {method:'POST', body:'mutation setShippingAddressOnCart { x }'});
+      });
+      document.querySelector('input[value="flatrate - flatrate"]').addEventListener('click', () => {
+        window.fixtureClicks += 1;
+        window.fixtureCity = document.getElementById('shipping_city').value;
+        fetch('/graphql', {method:'POST', body:'mutation setShippingMethodsOnCart { x }'});
+      });
+    `,
+    actionSource: `
+      import { addressThenShippingMethod } from ${JSON.stringify(actionsModule)};
+      import { extract } from '@antithesishq/bombadil/browser';
+      const progress = extract(({window}) => ({
+        clicks: window.fixtureClicks, city: window.fixtureCity,
+      }));
+      export const tick = actions(() => progress.current.clicks
+        ? [pause()] : [addressThenShippingMethod('shipping_city', 'Bombadil', 'flatrate - flatrate', 0)]);
+    `,
+  });
+  assert.equal(result.progress.at(-1).clicks, 1);
+  assert.equal(result.progress.at(-1).city, 'Bombadil');
+  assert.equal(result.report.addressMethodRaces, 1);
+  assert.ok(result.methodChecks.at(-1).addressMethodRaces[0].addressSavesAtClick
+    .includes('shippingaddress'), 'The method click must occur while an address request is outstanding.');
+  assert.deepEqual(result.violations, [], result.output);
+});
+
+test('shipping-method race action never forces a disabled method or edits its address', async (context) => {
+  const actionsModule = fileURLToPath(new URL('checkout-method-actions.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '5s',
+    properties: ['campaignNeverPlacesOrders', 'rejectedMethodReadbackCompletes'],
+    graphql: { data: {} },
+    markup: `<input id="shipping_city" value="Austin">
+      <label><input type="radio" name="shipping-method" value="flatrate - flatrate" disabled>Flat</label>`,
+    actionSource: `
+      import { addressThenShippingMethod } from ${JSON.stringify(actionsModule)};
+      import { extract } from '@antithesishq/bombadil/browser';
+      const progress = extract(({document}) => ({
+        city: document.getElementById('shipping_city').value,
+        checked: document.querySelector('input[name="shipping-method"]').checked,
+      }));
+      export const tick = actions(() =>
+        [addressThenShippingMethod('shipping_city', 'Bombadil', 'flatrate - flatrate', 0)]);
+    `,
+  });
+  assert.equal(result.progress.at(-1).city, 'Austin');
+  assert.equal(result.progress.at(-1).checked, false);
+  assert.equal(result.report.addressMethodRaces, 0);
+  assert.deepEqual(result.violations, [], result.output);
+});
 async function checkBillingFollowsShipping(context, { billingCity, checked }) {
   const result = await runProbeFixture(context, {
     graphql: {

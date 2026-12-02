@@ -137,6 +137,7 @@ export function backendProbe(window) {
       at,
       operation,
       messages,
+      save,
       shown: Boolean(emailGroup?.shown) || probe.feedbackAppearedAt.some((time) => time >= at),
       feedbackGroup: emailGroup?.id ?? null,
       superseded: false,
@@ -191,6 +192,9 @@ export function backendProbe(window) {
   window.fetch = async (...args) => {
     const graphql = String(args[0]?.url || args[0]).includes('graphql');
     if (probe.blockOrders && isOrderRequest(window, args, graphql)) return blockOrder(args);
+    if (graphql && operationName(args) === 'BombadilRejectedMethodCart') {
+      return original.apply(window, args);
+    }
     probe.inFlight += 1;
     const emailSave = graphql && /setGuestEmail/i.test(operationName(args));
     if (emailSave) probe.emailSaves += 1;

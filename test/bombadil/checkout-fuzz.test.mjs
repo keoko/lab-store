@@ -10,8 +10,48 @@ import {
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
 import { emailRequestValue, feedbackContext } from './checkout-feedback-policy.mjs';
+import { compareRejectedMethodCheckout, rejectedMethodCartQuery } from './checkout-method-policy.mjs';
 
 const campaignArgs = ['--scope', 'checkout', '--allow-cart', '--fuzz'];
+
+test('fresh method comparisons do not exempt rejected or unavailable selections', () => {
+  const cart = {
+    is_virtual: false,
+    prices: { grand_total: { value: 15 } },
+    selected_payment_method: { code: 'checkmo' },
+    shipping_addresses: [{
+      selected_shipping_method: {
+        carrier_code: 'freeshipping', method_code: 'freeshipping', amount: { value: 0 },
+      },
+      available_shipping_methods: [
+        { available: true, carrier_code: 'flatrate', method_code: 'flatrate' },
+        { available: false, carrier_code: 'freeshipping', method_code: 'freeshipping' },
+      ],
+    }],
+  };
+  const shown = {
+    shippingMethods: ['freeshipping - freeshipping'],
+    shippingMethod: 'freeshipping - freeshipping',
+    paymentMethod: 'checkmo',
+    total: 10,
+    shipping: 0,
+  };
+  assert.deepEqual(compareRejectedMethodCheckout(shown, cart).differences, [
+    'shipping methods offered', 'selected shipping method unavailable', 'grand total',
+  ]);
+  assert.deepEqual(
+    compareRejectedMethodCheckout(shown, cart).server.availableShippingMethods,
+    ['flatrate - flatrate'],
+    'Trace evidence must retain the fresh available-method oracle.',
+  );
+  assert.throws(() => compareRejectedMethodCheckout(shown, { ...cart, prices: {} }), /incomplete/);
+  assert.deepEqual(compareRejectedMethodCheckout({ ...shown, total: 15 }, {
+    ...cart, is_virtual: true, shipping_addresses: [],
+  }).differences, []);
+  assert.match(rejectedMethodCartQuery(false), /cart\(cart_id: \$id\)/);
+  assert.match(rejectedMethodCartQuery(true), /customerCart/);
+  assert.doesNotMatch(rejectedMethodCartQuery(true), /\$id/);
+});
 
 test('campaign invokes serial native fuzz with a non-ordering specification and exact routes', () => {
   const options = parseOptions(campaignArgs);

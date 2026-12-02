@@ -9,6 +9,7 @@ const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.
 const mutationNames = new Set([
   'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'fuzzCheckoutMethod', 'restoreCheckoutFields',
   'fuzzEmailThenPlaceOrder', 'fuzzCheckoutThenPlaceOrder', 'fuzzCheckoutCountry',
+  'fuzzAddressThenShippingMethod',
 ]);
 
 export function createRunReport(trace) {
@@ -24,6 +25,8 @@ export function createRunReport(trace) {
     // Highest blocked order request count seen per page.
     blockedOrders: new Map(),
     checkoutRaceOrders: new Map(),
+    rejectedMethodChecks: new Map(),
+    addressMethodRaces: new Map(),
     inputPairs: new Set(),
     recentInputs: [],
     actionKinds: new Set(),
@@ -53,7 +56,7 @@ export function recordTraceState(report, row) {
     report.actionKinds.add(name);
     if (mutationNames.has(name)) report.mutations += 1;
     if (['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutMethod',
-      'fuzzCheckoutThenPlaceOrder', 'fuzzCheckoutCountry'].includes(name)) {
+      'fuzzCheckoutThenPlaceOrder', 'fuzzCheckoutCountry', 'fuzzAddressThenShippingMethod'].includes(name)) {
       report.inputPairs.add(JSON.stringify(action.Custom.arguments));
       report.recentInputs = [...report.recentInputs, action.Custom.arguments].slice(-5);
     }
@@ -87,6 +90,15 @@ export function recordTraceState(report, row) {
         });
       });
   });
+  metadata.snapshots.filter((snapshot) => snapshot.name === 'rejectedMethodChecks')
+    .forEach(({ value }) => {
+      (value.checks || []).forEach((check) => {
+        report.rejectedMethodChecks.set(`${value.page}:${check.at}`, check);
+      });
+      (value.addressMethodRaces || []).forEach((race) => {
+        report.addressMethodRaces.set(`${value.page}:${race.at}`, race);
+      });
+    });
   metadata.violations.forEach((violation) => {
     const backend = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')?.value;
     const feedbackErrors = feedbackViolationErrors(violation.violation);
@@ -100,6 +112,13 @@ export function recordTraceState(report, row) {
     }
     if (violation.name === 'placeOrderUsesShownCheckout' && checkoutProblems.length) {
       details = checkoutProblems;
+    }
+    const methodChecks = metadata.snapshots.find((snapshot) => snapshot.name === 'rejectedMethodChecks')?.value;
+    if (violation.name === 'rejectedMethodsMatchFreshCart') {
+      details = (methodChecks?.checks || []).flatMap((check) => check.differences);
+    }
+    if (violation.name === 'rejectedMethodReadbackCompletes' && methodChecks?.error) {
+      details = [methodChecks.error];
     }
     const detail = [...new Set(details)].join('; ') || 'Property condition failed';
     const key = JSON.stringify([violation.name, detail]);
@@ -119,6 +138,8 @@ export function recordTraceState(report, row) {
 }
 
 export function combineRunReports(reports, inspectionErrors = []) {
+  const rejectedMethodChecks = reports
+    .reduce((sum, report) => sum + report.rejectedMethodChecks.size, 0);
   return {
     runs: reports.length,
     states: reports.reduce((sum, report) => sum + report.states, 0),
@@ -132,6 +153,8 @@ export function combineRunReports(reports, inspectionErrors = []) {
     ordersObserved: reports.reduce((sum, report) => sum + report.ordersObserved, 0),
     blockedOrders: reports.reduce((sum, report) => sum
       + [...report.blockedOrders.values()].reduce((total, count) => total + count, 0), 0),
+    rejectedMethodChecks,
+    addressMethodRaces: reports.reduce((sum, report) => sum + report.addressMethodRaces.size, 0),
     checkoutRaceOrders: reports.flatMap((report) => [...report.checkoutRaceOrders.values()])
       .reduce((counts, order) => ({
         ...counts,

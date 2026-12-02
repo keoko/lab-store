@@ -83,6 +83,8 @@ async function run() {
       + `${summary.exploredRuns} runs mutated checkout; ${summary.orderAttempts} order attempts; `
       + `${summary.blockedOrders} Place order requests blocked in the page.`);
     const race = summary.checkoutRaceOrders;
+    console.info(`Rejected-method fresh cart checks: ${summary.rejectedMethodChecks}; `
+      + `${summary.addressMethodRaces} shipping-method clicks after address edits.`);
     console.info(`Checkout race requests: ${race.address} after address edits, ${race.method} after method edits; `
       + `${race.addressKnown} had a full server address and ${race.methodKnown} a server method.`);
     if (!race.address || !race.method) {
