@@ -495,3 +495,12 @@ Reproduction against a live backend is best-effort, not deterministic.
       '| Add to Cart disabled:', document.querySelector('.product-details__buttons__add-to-cart button').disabled);
   })();
   ```
+- Stale cart after a failed add (`cartCacheMatchesBackendAfterAdd`, 3-minute
+  `--scope pdp` run, no fault injected; also seen manually with an injected lost
+  response). When the `addProductsToCart` request reaches the server but the
+  browser gets `Failed to fetch`, the product page shows the error alert while
+  the backend cart already holds the item (Blue/S × 1). The cart drop-in cache,
+  badge and mini cart keep the old count (0) until a reload, and a retry adds a
+  second unit. The `catch` in `blocks/product-details/product-details.js` only
+  renders the alert and never re-reads the cart. Reproduce with
+  `--scope pdp --allow-cart --faults`, whose `lostResponse` fault forces this case.
