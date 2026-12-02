@@ -375,7 +375,11 @@ and type a distinctive private address (`privateAddress` in `checkout-policy.mjs
 before clicking "Sign Out". Before the click it records the customer's values:
 email, saved address street, the typed address and the wishlist `sharing_code`.
 After the sign-out redirect it adds the product to a new guest cart and opens the
-guest checkout. Properties:
+guest checkout. It then signs back in and compares fresh backend cart reads from
+before sign-out, before sign-in and after the guest cart merges. Quantities must
+match the sum for each product and variant (including configurable options).
+The random test password is kept in sessionStorage until sign-in; keep traces
+and browser storage local. Properties:
 
 - `signOutLeavesNoCustomerData`: after sign-out, no recorded value appears in
   sessionStorage or localStorage (except the test's own `bombadil-` keys), cookies,
@@ -383,10 +387,14 @@ guest checkout. Properties:
 - `signOutEndsSession`: the auth cookie is gone within ten seconds.
 - `signedOutCheckoutIsGuest`: a checkout reached after sign-out shows the guest
   email field and no Sign Out link within 20 seconds.
+- `signOutPreservesCustomerCart`: the merged cart contains exactly the customer
+  and guest lines and quantities, allowing five seconds for convergence. Failed
+  or incomplete backend reads are reported as inconclusive, not cart mismatches.
 
 The runner writes the last report to `signout.json` and lists where data was left.
-It exits with `1` if the run never signed out. The first live run failed
-`signOutLeavesNoCustomerData` (see Observed findings); the other two held.
+It exits with `1` if sign-out or the cart comparison did not complete (unless
+there is a violation). A live run verified the merge of one customer and one
+guest item; `signOutLeavesNoCustomerData` still failed (see Observed findings).
 
 ## Scope and properties
 

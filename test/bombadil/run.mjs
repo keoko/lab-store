@@ -142,9 +142,18 @@ async function run() {
       const places = [...new Set(report.leaks.map((leak) => leak.where))];
       console.error(`Customer data left after sign-out in: ${places.join(', ')}; see signout.json.`);
       process.exitCode = code || 2;
-    } else if (!report.signedOut) {
+    }
+    const cart = report.cart || {};
+    if (cart.checked) {
+      console.info(`Customer and guest cart merge: ${cart.differences.length ? 'mismatch' : 'verified'}.`);
+      if (cart.differences.length) process.exitCode = 2;
+    } else {
+      console.error(`Cart preservation incomplete: ${cart.error || 'no completed post-sign-in read'}.`);
+      if (process.exitCode !== 2) process.exitCode = code || 1;
+    }
+    if (!report.signedOut) {
       console.error('The run never signed out; it proves nothing about sign-out.');
-      process.exitCode = code || 1;
+      if (process.exitCode !== 2) process.exitCode = code || 1;
     }
   }
   if (options.verifyOrderData) {

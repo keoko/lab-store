@@ -5,6 +5,7 @@ import {
 import { checkoutState } from './checkout-state.mjs';
 import { checkoutMode, customerDataLeaks, privateAddress } from './checkout-policy.mjs';
 import { enter, pause, seedCustomer } from './checkout-actions.mjs';
+import { cartQuantities, compareMergedCart, signOutCartFields } from './signout-cart-policy.mjs';
 
 export {
   noConsoleErrors,
@@ -17,6 +18,92 @@ export {
 } from './checkout-specification.mjs';
 
 const wait = (window, ms) => new Promise((resolve) => { window.setTimeout(resolve, ms); });
+const cartReportKey = 'bombadil-signout-cart';
+const readCartReport = (storage) => JSON.parse(storage.getItem(cartReportKey) || '{}');
+const writeCartReport = (storage, update) => {
+  storage.setItem(cartReportKey, JSON.stringify({ ...readCartReport(storage), ...update }));
+};
+
+async function freshCart(window, customer) {
+  const module = customer ? 'storefront-auth' : 'storefront-cart';
+  const { fetchGraphQl } = await import(`${window.location.origin}/scripts/__dropins__/${module}/api.js`);
+  const id = window.document.cookie.match(/(?:^|;\s*)DROPIN__CART__CART-ID=([^;]+)/)?.[1];
+  if (!customer && !id) throw new Error('Guest cart ID unavailable.');
+  const query = customer
+    ? `{ customerCart { ${signOutCartFields} } }`
+    : `query SignOutGuestCart($id: String!) { cart(cart_id: $id) { ${signOutCartFields} } }`;
+  const result = await fetchGraphQl(query, {
+    method: 'POST', cache: 'no-store', ...(customer ? {} : { variables: { id: decodeURIComponent(id) } }),
+  });
+  if (result.errors?.length) throw new Error('Fresh cart read failed.');
+  return cartQuantities(customer ? result.data?.customerCart : result.data?.cart);
+}
+
+// Reads run under a lock because Bombadil can abandon an action before its promise settles.
+const captureCustomerCart = registerCustomAction('captureCustomerCartBeforeSignOut', async (_document, window) => {
+  const storage = window.sessionStorage;
+  const report = readCartReport(storage);
+  if (report.pending || report.customer || report.error) return;
+  writeCartReport(storage, { pending: 'customer' });
+  freshCart(window, true).then((customer) => {
+    if (!Object.keys(customer).length) throw new Error('Customer cart was empty before sign-out.');
+    writeCartReport(storage, { customer, pending: null });
+  }).catch((error) => writeCartReport(storage, {
+    pending: null, error: String(error.message || error),
+  }));
+});
+
+const signBackIn = registerCustomAction('signBackInAfterGuestCheckout', async (_document, window) => {
+  const storage = window.sessionStorage;
+  const report = readCartReport(storage);
+  if (report.pending || report.signingIn || report.error || !report.customer) return;
+  writeCartReport(storage, { pending: 'guest' });
+  const start = async () => {
+    const guest = await freshCart(window, false);
+    if (!Object.keys(guest).length) throw new Error('Guest cart was empty before sign-in.');
+    const email = storage.getItem('bombadil-customer-email');
+    const password = storage.getItem('bombadil-customer-password');
+    if (!email || !password) throw new Error('Test customer credentials unavailable.');
+    const { getCustomerToken } = await import(
+      `${window.location.origin}/scripts/__dropins__/storefront-auth/api.js`
+    );
+    writeCartReport(storage, {
+      // The action runs only after the snapshot is initialized.
+      // eslint-disable-next-line no-use-before-define
+      guest, pending: null, signingIn: true, privacyLeaks: signOutReport.current.leaks,
+    });
+    storage.removeItem('bombadil-customer-password');
+    await getCustomerToken({ email, password, translations: { customerTokenErrorMessage: 'Sign-in failed' } });
+  };
+  start().catch((error) => writeCartReport(storage, {
+    pending: null, error: String(error.message || error),
+  }));
+});
+
+const checkMergedCart = registerCustomAction('checkCartAfterSignIn', async (_document, window) => {
+  const storage = window.sessionStorage;
+  const report = readCartReport(storage);
+  if (report.pending || report.checked || report.error || !report.signingIn) return;
+  writeCartReport(storage, { pending: 'merged' });
+  const check = async () => {
+    let actual;
+    let differences;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      actual = await freshCart(window, true);
+      differences = compareMergedCart(report.customer, report.guest, actual);
+      if (!differences.length) break;
+      // eslint-disable-next-line no-await-in-loop
+      await wait(window, 500);
+    }
+    writeCartReport(storage, {
+      actual, differences, checked: true, pending: null,
+    });
+  };
+  check().catch((error) => writeCartReport(storage, {
+    pending: null, error: String(error.message || error),
+  }));
+});
 
 // Adds the product once per cart owner: first to the customer cart, then, after sign-out,
 // to a new guest cart.
@@ -99,9 +186,10 @@ const enterAsGuest = registerCustomAction('enterCheckoutAsGuest', async (_docume
 const signOutReport = extract(({ document, window }) => {
   const storage = window.sessionStorage;
   const signedOut = Boolean(storage.getItem('bombadil-signed-out'));
+  const cart = readCartReport(storage);
   const values = JSON.parse(storage.getItem('bombadil-private-values') || '[]');
   const places = {};
-  if (signedOut) {
+  if (signedOut && !cart.signingIn) {
     [['sessionStorage', window.sessionStorage], ['localStorage', window.localStorage]]
       .forEach(([name, store]) => {
         for (let index = 0; index < store.length; index += 1) {
@@ -120,7 +208,8 @@ const signOutReport = extract(({ document, window }) => {
     privateTyped: Boolean(storage.getItem('bombadil-private-typed')),
     values: values.length,
     guestCheckout: Boolean(storage.getItem('bombadil-guest-checkout')),
-    leaks: signedOut ? customerDataLeaks(values, places) : [],
+    leaks: cart.signingIn ? cart.privacyLeaks || [] : customerDataLeaks(values, places),
+    cart,
     signOutLink: [...document.querySelectorAll('.checkout-login-form__link')]
       .some((element) => /sign out/i.test(element.textContent)),
     guestEmailField: Boolean(document.getElementById('customer-email')),
@@ -131,6 +220,7 @@ export const signOutExploration = weighted([
   [10, actions(() => {
     const state = checkoutState.current;
     const report = signOutReport.current;
+    const { cart } = report;
     if (!report.signedOut) {
       if (!state.customerReady) {
         if (state.path !== '/cart' || !state.cartReady || state.customerSeeding
@@ -143,9 +233,18 @@ export const signOutExploration = weighted([
       if (state.path === '/cart' && state.cartReady && !state.seeded) return [seedCart()];
       if (state.path === '/cart' && state.seeded && state.quantity > 0) return [enter()];
       if (state.path === '/checkout' && state.checkoutReady && report.signOutLink) {
+        if (!cart.customer) return cart.pending || cart.error ? [] : [captureCustomerCart()];
         return report.privateTyped ? [signOut()] : [typePrivate(), typePrivate(), signOut()];
       }
       return [];
+    }
+    if (cart.signingIn) {
+      return state.signedIn && !cart.checked && !cart.pending && !cart.error
+        ? [checkMergedCart()] : [];
+    }
+    if (state.path === '/checkout' && !state.signedIn && report.guestCheckout
+      && report.guestEmailField && !report.signOutLink && !cart.pending && !cart.error) {
+      return [signBackIn()];
     }
     if (state.signedIn || state.path !== '/cart' || !state.cartReady) return [];
     if (state.quantity === 0) return [seedCart()];
@@ -159,11 +258,17 @@ export const signOutExploration = weighted([
 export const signOutLeavesNoCustomerData = always(() => signOutReport.current.leaks.length === 0);
 
 export const signOutEndsSession = always(now(() => signOutReport.current.signedOut)
-  .implies(eventually(() => !checkoutState.current.signedIn).within(10, 'seconds')));
+  .implies(eventually(() => !checkoutState.current.signedIn
+    || Boolean(signOutReport.current.cart.signingIn)).within(10, 'seconds')));
 
 // A checkout reached after sign-out is a guest checkout: an email field and no Sign Out link.
 export const signedOutCheckoutIsGuest = always(now(() => signOutReport.current.signedOut
-  && checkoutState.current.path === '/checkout')
+  && !signOutReport.current.cart.signingIn && checkoutState.current.path === '/checkout')
   .implies(eventually(() => checkoutState.current.path !== '/checkout'
+    || Boolean(signOutReport.current.cart.signingIn)
     || (signOutReport.current.guestEmailField && !signOutReport.current.signOutLink))
     .within(20, 'seconds')));
+
+export const signOutPreservesCustomerCart = always(() => (
+  !signOutReport.current.cart.checked || signOutReport.current.cart.differences.length === 0
+));

@@ -14,6 +14,25 @@ const binary = fileURLToPath(new URL('node_modules/.bin/bombadil', root));
 const specification = fileURLToPath(new URL('checkout-fuzz-specification.mjs', import.meta.url));
 const phoneRejection = 'The shipping address contains invalid data: Invalid Phone Number.';
 
+test('sign-out cart property detects a failed merge but permits a matching merge', async (context) => {
+  const specificationPath = fileURLToPath(new URL('checkout-signout-specification.mjs', import.meta.url));
+  const cases = [[], [{ expected: 2, actual: 1 }]];
+  for (let index = 0; index < cases.length; index += 1) {
+    const differences = cases[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      specificationPath,
+      properties: ['signOutPreservesCustomerCart'],
+      graphql: { data: {} },
+      timeLimit: '5s',
+      afterResponse: `sessionStorage.setItem('bombadil-signout-cart', ${JSON.stringify(
+        JSON.stringify({ checked: true, differences }),
+      )});`,
+    });
+    assert.equal(result.violations.includes('signOutPreservesCustomerCart'), differences.length > 0);
+  }
+});
+
 // Serves a page that issues one GraphQL mutation after the probe is installed, answers it
 // with `graphql` (an array is served in order, repeating the last), then runs
 // `afterResponse` in the page. Returns the exit code, violations, `backend` snapshots and
@@ -21,6 +40,7 @@ const phoneRejection = 'The shipping address contains invalid data: Invalid Phon
 async function runProbeFixture(context, {
   graphql, markup = '', afterResponse = '', properties, path = '/',
   requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
+  specificationPath = specification,
 }) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
@@ -58,7 +78,7 @@ async function runProbeFixture(context, {
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   context.after(() => new Promise((resolve) => { server.close(resolve); }));
   await writeFile(spec, `
-    export { ${properties.join(', ')} } from ${JSON.stringify(specification)};
+    export { ${properties.join(', ')} } from ${JSON.stringify(specificationPath)};
     import { actions, registerCustomAction } from '@antithesishq/bombadil/browser';
     const pause = registerCustomAction('testPause', async (_document, window) => {
       await new Promise(resolve => window.setTimeout(resolve, 100));
