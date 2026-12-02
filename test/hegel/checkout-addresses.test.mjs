@@ -3,37 +3,17 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  addressFromInput, addressFromModel, createBackend, loadCheckout, validationError,
+  acceptedAddressInput, addressFromBackend, addressFromModel, addressInput, createBackend,
+  loadCheckout,
 } from './checkout-harness.mjs';
 import { knownGap } from './known-gap.mjs';
 import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
-const name = gs.oneOf(gs.sampledFrom(['Ada', 'Grace', 'Zoë']), gs.text({ maxSize: 6 }));
-const streetLine = gs.oneOf(gs.sampledFrom(['1 Main St', 'Apt 2']), gs.just(''), gs.text({ maxSize: 6 }));
-
-const address = gs.composite((tc) => {
-  const countryCode = tc.draw(gs.sampledFrom(['US', 'GB', 'DE']), 'country');
-  return {
-    firstName: tc.draw(name, 'firstName'),
-    lastName: tc.draw(name, 'lastName'),
-    street: tc.draw(gs.arrays(streetLine, { minSize: 1, maxSize: 3 }), 'street'),
-    city: tc.draw(gs.oneOf(gs.sampledFrom(['Austin', 'Berlin']), gs.text({ maxSize: 6 })), 'city'),
-    countryCode,
-    ...(countryCode === 'US' && { region: tc.draw(gs.sampledFrom(['CA', 'TX']), 'region') }),
-    postcode: tc.draw(gs.oneOf(gs.sampledFrom(['78701', '', '10115']), gs.text({ maxSize: 6 })), 'postcode'),
-    telephone: tc.draw(gs.oneOf(gs.sampledFrom(['555-0100', '']), gs.text({ maxSize: 6 })), 'telephone'),
-  };
-});
-
-const acceptedAddress = address.filter((input) => !validationError({
-  firstname: input.firstName,
-  lastname: input.lastName,
-  city: input.city,
-  country_code: input.countryCode,
-  street: input.street,
-}));
+// Most random addresses break some rule, so half the draws come from accepted addresses.
+const address = gs.oneOf(acceptedAddressInput, addressInput);
+const acceptedAddress = acceptedAddressInput;
 
 function settledCheck(state) {
   const { backend, checkout, calls } = state;
@@ -48,8 +28,8 @@ function settledCheck(state) {
     shipping: addressFromModel(cart?.shippingAddresses?.[0]),
     billing: addressFromModel(cart?.billingAddress),
   }, {
-    shipping: addressFromInput(backend.cart.shipping),
-    billing: addressFromInput(backend.cart.billing),
+    shipping: addressFromBackend(backend.cart.shipping),
+    billing: addressFromBackend(backend.cart.billing),
   }, 'published checkout addresses match the backend cart');
 }
 
@@ -136,14 +116,14 @@ test('known gap (partial address commit): a rejected shipping address with bill-
   const backend = createBackend();
   const checkout = await loadCheckout({ fetch: backend.fetch });
   const valid = {
-    firstName: 'Ada', lastName: 'Lovelace', street: ['1 Main St'], city: 'Austin', countryCode: 'US', region: 'TX',
+    firstName: 'Ada', lastName: 'Lovelace', street: ['1 Main St'], city: 'Austin', countryCode: 'US', region: 'TX', postcode: '78701', telephone: '555-0100',
   };
   checkout.setBillToShipping(false);
   await checkout.setShippingAddress({ address: valid });
   checkout.setBillToShipping(true);
   await assert.rejects(checkout.setShippingAddress({ address: { ...valid, street: [''] } }));
-  const committedBilling = addressFromInput(backend.cart.billing);
-  assert.deepEqual(committedBilling, addressFromInput(backend.cart.shipping), 'Commerce still copies shipping to billing');
+  const committedBilling = addressFromBackend(backend.cart.billing);
+  assert.deepEqual(committedBilling, addressFromBackend(backend.cart.shipping), 'Commerce still copies shipping to billing');
   assert.deepEqual(addressFromModel(checkout.publishedCart().billingAddress), committedBilling, 'checkout shows the committed billing');
 }, /^checkout shows the committed billing$/));
 
@@ -153,9 +133,9 @@ test('resaving the published shipping address preserves the backend address', as
     const checkout = await loadCheckout({ fetch: backend.fetch });
     checkout.setBillToShipping(false);
     await checkout.setShippingAddress({ address: tc.draw(acceptedAddress, 'shipping') });
-    const saved = addressFromInput(backend.cart.shipping);
+    const saved = addressFromBackend(backend.cart.shipping);
     const published = checkout.publishedCart().shippingAddresses[0];
     await checkout.setShippingAddress({ address: checkout.addressInputFromModel(published) });
-    assert.deepEqual(addressFromInput(backend.cart.shipping), saved);
+    assert.deepEqual(addressFromBackend(backend.cart.shipping), saved);
   }, settings);
 });
