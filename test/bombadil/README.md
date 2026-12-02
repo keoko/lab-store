@@ -362,6 +362,32 @@ failed GraphQL calls, slowest GraphQL duration, and in-flight/failed `fetch`
 calls. The `fetch` probe is installed after the first snapshot of each page, so
 it can miss requests issued earlier.
 
+## Checkout sign-out
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --customer signout --time-limit 3m
+```
+
+A single run (no `--fuzz`, no orders), using `checkout-signout-specification.mjs`.
+It creates a throwaway customer with one saved address, adds the product to the
+customer cart and opens checkout. Bombadil may choose "Use a different address"
+and type a distinctive private address (`privateAddress` in `checkout-policy.mjs`)
+before clicking "Sign Out". Before the click it records the customer's values:
+email, saved address street, the typed address and the wishlist `sharing_code`.
+After the sign-out redirect it adds the product to a new guest cart and opens the
+guest checkout. Properties:
+
+- `signOutLeavesNoCustomerData`: after sign-out, no recorded value appears in
+  sessionStorage or localStorage (except the test's own `bombadil-` keys), cookies,
+  form fields or page text (case-insensitive, URL-encoded copies included).
+- `signOutEndsSession`: the auth cookie is gone within ten seconds.
+- `signedOutCheckoutIsGuest`: a checkout reached after sign-out shows the guest
+  email field and no Sign Out link within 20 seconds.
+
+The runner writes the last report to `signout.json` and lists where data was left.
+It exits with `1` if the run never signed out. The first live run failed
+`signOutLeavesNoCustomerData` (see Observed findings); the other two held.
+
 ## Scope and properties
 
 In the default storefront scope, navigation is restricted to local search, cart and two known simple-product
@@ -504,3 +530,18 @@ Reproduction against a live backend is best-effort, not deterministic.
   second unit. The `catch` in `blocks/product-details/product-details.js` only
   renders the alert and never re-reads the cart. Reproduce with
   `--scope pdp --allow-cart --faults`, whose `lostResponse` fault forces this case.
+- Customer address survives sign-out (manual probe on `/checkout`; caught by
+  `signOutLeavesNoCustomerData`, `--customer signout`). A signed-in customer
+  chooses "Use a different address" and types a new shipping address. The
+  checkout stores the form in sessionStorage `selectedShippingAddress_addressData`
+  (and `selectedBillingAddress_addressData`). "Sign Out" revokes the token,
+  removes the auth and cart cookies and redirects to `/cart`, but leaves both keys
+  in place. The next guest checkout in the same tab is prefilled with the
+  customer's typed name, street, city, postcode, region and phone. The keys are
+  removed only when an order is placed (`commerce-checkout.js`), not on sign-out
+  (`onSignOutClick` in `containers.js`). The customer's wishlist cache
+  (`DROPIN__WISHLIST__WISHLIST__DATA`, with its id and `sharing_code`) also stays
+  in sessionStorage. Signing back in shows the customer cart with the guest cart
+  merged into it, as expected. Confirmed by a 3-minute `--customer signout` run:
+  name, street, city and phone in `selectedShippingAddress_addressData` and in the
+  guest shipping fields, and the sharing code in the wishlist cache.

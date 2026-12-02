@@ -21,6 +21,29 @@ export const testSavedAddresses = ['Austin', 'Dallas'].map((city, index) => ({
   default_billing: index === 0,
 }));
 
+// New shipping address a signed-in customer types before signing out. The values are
+// distinctive so any copy left behind after sign-out can be found.
+export const privateAddress = {
+  firstname: 'Privatefirst',
+  lastname: 'Privatelast',
+  street: '7 Private Signout Road',
+  city: 'Privateville',
+  postcode: '77001',
+  telephone: '7135550199',
+};
+
+// Where each customer value still appears; `places` maps a location (storage key, cookie,
+// field, page text) to its text. Matching ignores case and also finds URL-encoded copies.
+export function customerDataLeaks(values, places) {
+  const needles = values.filter((value) => typeof value === 'string' && value.length >= 4)
+    .map((value) => [value, [value, encodeURIComponent(value)].map((text) => text.toLowerCase())]);
+  return Object.entries(places).flatMap(([where, text]) => {
+    const haystack = String(text ?? '').toLowerCase();
+    return needles.filter(([, forms]) => forms.some((form) => haystack.includes(form)))
+      .map(([value]) => ({ where, value }));
+  });
+}
+
 export const defaultCheckoutSku = 'ADB150';
 
 // Mode chosen by run.mjs through the start URL and kept for the browser session.
@@ -29,8 +52,9 @@ export function checkoutMode(window) {
   if (stored) return JSON.parse(stored);
   const params = new URLSearchParams(window.location.search);
   const sku = params.get('bombadil-sku') || defaultCheckoutSku;
+  const customer = params.get('bombadil-customer');
   return {
-    customer: params.get('bombadil-customer') === 'new' ? 'new' : 'guest',
+    customer: ['new', 'signout'].includes(customer) ? customer : 'guest',
     sku: /^[\w-]{1,64}$/.test(sku) ? sku : defaultCheckoutSku,
   };
 }

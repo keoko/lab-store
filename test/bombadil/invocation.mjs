@@ -5,6 +5,7 @@ export function selectSpecification(options) {
   if (options.fuzz) return 'checkout-fuzz-specification.mjs';
   if (options.scope === 'pdp') return 'pdp-cart-specification.mjs';
   if (options.scope === 'checkout') {
+    if (options.customer === 'signout') return 'checkout-signout-specification.mjs';
     if (options.verifyOrderData) return 'checkout-integrity-specification.mjs';
     return options.allowOrder ? 'checkout-order-specification.mjs' : 'checkout-specification.mjs';
   }
@@ -25,7 +26,7 @@ export function buildArguments(options, trace, specification) {
   }
   // The checkout seed reads its mode from the start URL.
   const start = new URL(options.url);
-  if (options.customer === 'new') start.searchParams.set('bombadil-customer', 'new');
+  if (options.customer !== 'guest') start.searchParams.set('bombadil-customer', options.customer);
   if (options.sku && options.sku !== 'ADB150') start.searchParams.set('bombadil-sku', options.sku);
   if (options.faults) start.searchParams.set('bombadil-faults', '1');
   return [

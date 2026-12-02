@@ -131,6 +131,22 @@ async function run() {
       process.exitCode = code || 1;
     }
   }
+  if (options.customer === 'signout') {
+    const report = await lastSnapshot('signOutReport') || {};
+    await writeFile(new URL('signout.json', directory), `${JSON.stringify(report, null, 2)}\n`);
+    const yes = (value) => (value ? 'yes' : 'no');
+    console.info(`Sign-out: signed out ${yes(report.signedOut)}, private address typed `
+      + `${yes(report.privateTyped)}, guest checkout reached ${yes(report.guestCheckout)}; `
+      + `${report.values || 0} customer value(s) checked.`);
+    if (report.leaks?.length) {
+      const places = [...new Set(report.leaks.map((leak) => leak.where))];
+      console.error(`Customer data left after sign-out in: ${places.join(', ')}; see signout.json.`);
+      process.exitCode = code || 2;
+    } else if (!report.signedOut) {
+      console.error('The run never signed out; it proves nothing about sign-out.');
+      process.exitCode = code || 1;
+    }
+  }
   if (options.verifyOrderData) {
     const result = await lastSnapshot('checkoutIntegrity') || { status: 'incomplete' };
     await writeFile(new URL('integrity.json', directory), `${JSON.stringify(result, null, 2)}\n`);

@@ -118,8 +118,11 @@ export function parseOptions(args) {
     || options.allowOrder || options.verifyOrderData)) {
     throw new Error('Fuzz campaigns require --scope checkout --allow-cart and forbid order placement.');
   }
-  if (!['guest', 'new'].includes(options.customer)) {
-    throw new Error('--customer must be guest or new.');
+  if (!['guest', 'new', 'signout'].includes(options.customer)) {
+    throw new Error('--customer must be guest, new or signout.');
+  }
+  if (options.customer === 'signout' && options.fuzz) {
+    throw new Error('--customer signout is a single run; it does not support --fuzz.');
   }
   if (!/^[\w-]{1,64}$/.test(options.sku)) throw new Error('--sku must be a plain product SKU.');
   if ((options.customer !== 'guest' || args.includes('--sku'))

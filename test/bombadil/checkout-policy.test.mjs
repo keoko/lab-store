@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canSubmitTestOrder, testGuest, testOrderGuardProblems } from './checkout-policy.mjs';
+import {
+  canSubmitTestOrder, customerDataLeaks, testGuest, testOrderGuardProblems,
+} from './checkout-policy.mjs';
+import { buildArguments, selectSpecification } from './invocation.mjs';
 import { isAllowedUrl, parseOptions } from './policy.mjs';
 
 const state = {
@@ -64,4 +67,31 @@ test('submission guard names the checks a cart fails', () => {
     testOrderGuardProblems(state, null).slice(0, 2),
     ['guestCart', 'nonEmptyCart'],
   );
+});
+
+test('sign-out leaks are found in any place, ignoring case and URL encoding', () => {
+  const email = 'bombadil+1-a@example.invalid';
+  assert.deepEqual(customerDataLeaks([email, '7 Private Signout Road'], {
+    'sessionStorage:selectedShippingAddress_addressData': '{"street":["7 PRIVATE SIGNOUT ROAD"]}',
+    cookies: `x=1; mail=${encodeURIComponent(email)}`,
+    'field:customer-email': '',
+    page: 'Already have an account? Sign In',
+  }), [
+    { where: 'sessionStorage:selectedShippingAddress_addressData', value: '7 Private Signout Road' },
+    { where: 'cookies', value: email },
+  ]);
+  assert.deepEqual(customerDataLeaks([null, '', 'abc'], { page: 'abc' }), []);
+});
+
+test('sign-out mode runs its own single-run checkout specification', () => {
+  const options = parseOptions(['--scope', 'checkout', '--allow-cart', '--customer', 'signout']);
+  const specification = selectSpecification(options);
+  assert.equal(specification, 'checkout-signout-specification.mjs');
+  const start = new URL(buildArguments(options, '/tmp/trace.bin', specification).at(-2));
+  assert.equal(start.searchParams.get('bombadil-customer'), 'signout');
+  [
+    ['--scope', 'checkout', '--allow-cart', '--fuzz', '--customer', 'signout'],
+    ['--scope', 'checkout', '--allow-cart', '--allow-order', '--customer', 'signout'],
+    ['--scope', 'pdp', '--allow-cart', '--customer', 'signout'],
+  ].forEach((args) => assert.throws(() => parseOptions(args), args.join(' ')));
 });
