@@ -469,3 +469,29 @@ Reproduction against a live backend is best-effort, not deterministic.
   first. Separately, a 65-character email local part passes client validation,
   the server rejects it ("Invalid email format"), and Place order still issues the
   order with the previously saved email.
+- Product page option race (drop-in, low severity; `addToCartMatchesShownSelection`
+  `nothingAdded`, 3-minute `--scope pdp` run). When two option changes land
+  within about 50 ms, the product drop-in's `pdp/data`/`pdp/valid` updates can
+  arrive out of order and the older one wins. Choosing Size M then clearing Size
+  leaves "Choose an option" shown with Add to Cart enabled; clicking it adds
+  nothing and shows no message, because `isProductConfigurationValid()` is false.
+  The reverse also happens: choosing Red then S quickly can leave Add to Cart
+  disabled for a complete in-stock selection (2 of 7 manual tries). Not
+  reproducible by hand; this console snippet on the product page shows it in
+  about 9 of 10 tries (expect Size "Choose an option" with disabled `false`):
+
+  ```js
+  (async () => {
+    const set = (name, label) => {
+      const s = document.querySelector(`.product-details select[name="${name}"]`);
+      s.value = [...s.options].find((o) => (label ? o.textContent.trim() === label : !o.value)).value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    set('color', 'Blue'); await new Promise((r) => setTimeout(r, 1500));
+    set('size', 'S'); await new Promise((r) => setTimeout(r, 1500));
+    set('size', 'M'); set('size', '');
+    await new Promise((r) => setTimeout(r, 2500));
+    console.log('Size:', document.querySelector('select[name="size"]').selectedOptions[0].textContent,
+      '| Add to Cart disabled:', document.querySelector('.product-details__buttons__add-to-cart button').disabled);
+  })();
+  ```
