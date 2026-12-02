@@ -130,6 +130,7 @@ async function changeEmailThenPress(email, press) {
   await page.waitForTimeout(3000);
   const trace = events.slice(start);
   const sentOrder = trace.find((event) => /place_?order/i.test(event.sent ?? ''));
+  const saveStarted = trace.find((event) => event.sent === 'setGuestEmail');
   const saveDone = trace.find((event) => event.done === 'setGuestEmail');
   const directory = new URL('.artifacts/browser/', import.meta.url);
   await mkdir(directory, { recursive: true });
@@ -138,9 +139,60 @@ async function changeEmailThenPress(email, press) {
     button: await page.evaluate(() => window.buttonLog.splice(0)),
     trace,
     cartEmail: cart.filter((entry, i) => i === 0 || entry.email !== cart[i - 1].email),
-    placeOrderBeforeEmailSaved: Boolean(sentOrder && (!saveDone || sentOrder.ms < saveDone.ms)),
+    placeOrderBlocked: Boolean(sentOrder?.blocked),
+    placeOrderBeforeEmailSaved: Boolean(
+      sentOrder && saveStarted && saveDone && sentOrder.ms < saveDone.ms,
+    ),
     serverEmailAfter: await serverEmail(),
   };
+}
+
+function assertHumanPressIsSafe(label, result, email) {
+  assert.ok(
+    result.trace.some((event) => event.sent === 'setGuestEmail'),
+    `${label}: email change was not saved`,
+  );
+  assert.ok(
+    result.trace.some((event) => event.done === 'setGuestEmail'),
+    `${label}: email save did not complete`,
+  );
+  assert.ok(
+    result.button.some((event) => event.type === 'render' && event.disabled),
+    `${label}: Place Order did not disable during the email save`,
+  );
+  assert.equal(
+    result.button.some((event) => event.type === 'click'),
+    false,
+    `${label}: the browser delivered a click to Place Order`,
+  );
+  assert.equal(
+    result.placeOrderBlocked,
+    false,
+    `${label}: Place Order was sent while the email was saving`,
+  );
+  assert.equal(
+    result.serverEmailAfter,
+    email,
+    `${label}: the changed email did not reach the cart`,
+  );
+}
+
+function assertSameTaskRaceIsReproduced(result, email) {
+  assert.equal(
+    result.placeOrderBlocked,
+    true,
+    'Same-task interaction did not send a blocked Place Order request',
+  );
+  assert.equal(
+    result.placeOrderBeforeEmailSaved,
+    true,
+    'Place Order was not sent before the email save completed',
+  );
+  assert.equal(
+    result.serverEmailAfter,
+    email,
+    'The changed email did not eventually reach the cart',
+  );
 }
 
 const report = { sku: fixture.products[0].sku };
@@ -159,14 +211,17 @@ try {
   await page.waitForSelector('#customer-email', { timeout: 30000 });
   await fillCheckout();
   report.setupEmail = await serverEmail();
+  assert.equal(report.setupEmail, 'old@example.com', 'Unexpected initial cart email');
   await watchButton();
   report.tap = await changeEmailThenPress('tap@example.com', () => page.tap(button));
+  assertHumanPressIsSafe('Touch tap', report.tap, 'tap@example.com');
   await page.screenshot({ path: new URL('.artifacts/browser/place-order-tap.png', import.meta.url).pathname });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForSelector(button, { timeout: 30000 });
   await page.waitForTimeout(4000);
   await watchButton();
   report.click = await changeEmailThenPress('click@example.com', () => page.click(button));
+  assertHumanPressIsSafe('Mouse click', report.click, 'click@example.com');
   // Zero frames between leaving the field and the click: the model's `tap` trace.
   report.sameTask = await changeEmailThenPress('same-task@example.com', () => page.evaluate(
     (selector) => {
@@ -176,6 +231,7 @@ try {
     },
     button,
   ));
+  assertSameTaskRaceIsReproduced(report.sameTask, 'same-task@example.com');
   await page.screenshot({
     path: new URL('.artifacts/browser/place-order-same-task.png', import.meta.url).pathname,
   });

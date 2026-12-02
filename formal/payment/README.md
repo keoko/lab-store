@@ -280,9 +280,9 @@ away, on a phone-sized touch screen, with `placeOrder` and payment writes blocke
 
 | Press | What happened | Matches |
 | --- | --- | --- |
-| Tap (touch) | Leaving the email field queued its save, the button re-rendered disabled before the finger lifted, and Chrome dropped the click. No `placeOrder`. | `slowTap` |
-| Mouse click | Same: disabled between mouse down and up. No `placeOrder`. | `slowTap` |
-| Blur and click in one JS task | Click hit an enabled button; `placeOrder` sent at ~194 ms while the cart still had the old email (it switched at ~418 ms; the save finished at ~714 ms). | `tap` |
+| Tap (touch) | The touch sequence blurred the email field; the button disabled before Chrome's compatibility click could land. No `placeOrder`. | `slowTap` |
+| Mouse click | Blur queued the save; the button disabled before the click landed. No `placeOrder`. | `slowTap` |
+| Blur and click in one JS task | Click hit an enabled button; `placeOrder` was sent at ~228 ms while the cart still had the old email (it switched at ~467 ms; the save finished at ~759 ms). | `tap` |
 
 So a shopper's first press after editing the email is silently ignored and they
 have to press again; that is safe, if slightly confusing. The unsafe case needs
@@ -291,6 +291,11 @@ scripts, automation or custom code calling `click()` can hit it. Since `placeOrd
 was blocked, the probe shows it was sent before the new email reached the cart, not
 which email the order would have used. Real mobile browsers weren't tested; the
 probe uses Chrome's touch emulation.
+
+The probe asserts these outcomes: real touch/mouse input must not deliver a click
+or send `placeOrder` while the email save is pending; the same-task case must send
+a blocked `placeOrder` before the email save completes. Payment and order writes
+remain blocked, so no order is submitted.
 
 ## Connection to the implementation
 
