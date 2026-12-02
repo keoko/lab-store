@@ -4,6 +4,8 @@ import {
   serverAddressBook, serverAddresses, serverCart,
 } from './checkout-fuzz-policy.mjs';
 import { checkoutMode } from './checkout-policy.mjs';
+import { countryRulesFromResponse } from './checkout-address-policy.mjs';
+import { emailRequestValue } from './checkout-feedback-policy.mjs';
 
 export const checkoutState = extract(({ document, window }) => {
   let quantity = 0;
@@ -82,7 +84,7 @@ function isOrderRequest(window, args, graphql) {
 
 // Installed on the first snapshot of each page, so earlier requests are not observed.
 // Backend errors are timestamped on response arrival, before the page can react, and each
-// error is marked shown once error UI text newly appears at or after that time.
+// error requires new feedback. Overlapping requests for one email edit can share its hint.
 export function backendProbe(window) {
   if (window.bombadilFetchProbe) return window.bombadilFetchProbe;
   const { document } = window;
@@ -104,7 +106,11 @@ export function backendProbe(window) {
     saveBoxChangedAt: { shipping: -Infinity, billing: -Infinity },
     saveBoxChecked: { shipping: null, billing: null },
     visibleFeedback: [],
+    addressFeedback: { shipping: [], billing: [] },
+    addressFeedbackEvents: { shipping: [], billing: [] },
     feedbackAppearedAt: [],
+    countryRules: null,
+    countryRulesLoading: false,
     // Set by the fuzz campaign: order requests are then answered in the page, never sent.
     blockOrders: false,
     fetch: null,
@@ -119,15 +125,25 @@ export function backendProbe(window) {
     blockedOrderCount: 0,
   };
   window.bombadilFetchProbe = probe;
-  const record = (at, operation, messages) => {
+  let emailRevision = 0;
+  let nextEmailGroup = 0;
+  let visibleEmailFeedback = [];
+  const emailGroups = new Map();
+  const record = (at, operation, messages, save, emailGroup) => {
+    const addressKind = { shippingaddress: 'shipping', billingaddress: 'billing' }[save] || null;
     if (/address/i.test(operation)) probe.lastAddressErrorAt = Math.max(probe.lastAddressErrorAt, at);
     if (/method/i.test(operation)) probe.lastMethodErrorAt = Math.max(probe.lastMethodErrorAt, at);
     probe.backendErrors.push({
       at,
       operation,
       messages,
-      shown: probe.feedbackAppearedAt.some((time) => time >= at),
+      shown: Boolean(emailGroup?.shown) || probe.feedbackAppearedAt.some((time) => time >= at),
+      feedbackGroup: emailGroup?.id ?? null,
       superseded: false,
+      addressKind,
+      addressShown: Boolean(addressKind
+        && probe.addressFeedbackEvents[addressKind].some((entry) => entry.at >= at
+          && (entry.scoped || messages.some((message) => entry.text.includes(message))))),
     });
     if (probe.backendErrors.length > 20) probe.backendErrors.shift();
   };
@@ -180,15 +196,31 @@ export function backendProbe(window) {
     if (emailSave) probe.emailSaves += 1;
     const requestBody = typeof args[1]?.body === 'string' ? args[1].body : '';
     const save = graphql && checkoutSaveOperation(`${String(args[0]?.url || args[0])}\n${requestBody}`);
+    const email = graphql
+      ? emailRequestValue(operationName(args), String(args[0]?.url || args[0]), requestBody) : null;
+    const emailKey = JSON.stringify([emailRevision, email]);
+    if (email !== null && !emailGroups.get(emailKey)?.inFlight) {
+      nextEmailGroup += 1;
+      emailGroups.set(emailKey, {
+        id: nextEmailGroup, revision: emailRevision, email, shown: false, inFlight: 0,
+      });
+      if (emailGroups.size > 20) emailGroups.delete(emailGroups.keys().next().value);
+    }
+    const emailGroup = email !== null ? emailGroups.get(emailKey) : null;
+    if (emailGroup) emailGroup.inFlight += 1;
     if (save) probe.checkoutSaves[save] = (probe.checkoutSaves[save] || 0) + 1;
     if (graphql) checkSaveFlag(args);
     try {
       const response = await original.apply(window, args);
       const at = window.performance.now();
       if (!response.ok) probe.failed.push(`HTTP ${response.status}`);
-      if (graphql && !response.ok) record(at, operationName(args), [`HTTP ${response.status}`]);
+      if (graphql && !response.ok) {
+        record(at, operationName(args), [`HTTP ${response.status}`], save, emailGroup);
+      }
       if (graphql && response.ok) {
         response.clone().json().then((body) => {
+          const rules = countryRulesFromResponse(body);
+          if (rules) probe.countryRules = rules;
           const addresses = serverAddresses(body);
           if (addresses && (!probe.addresses || probe.addresses.at <= at)) {
             probe.addresses = { at, operation: operationName(args), ...addresses };
@@ -220,16 +252,19 @@ export function backendProbe(window) {
             return;
           }
           record(at, operation, body.errors
-            .map((error) => String(error?.message ?? error).slice(0, 200)));
+            .map((error) => String(error?.message ?? error).slice(0, 200)), save, emailGroup);
         }).catch(() => {});
       }
       return response;
     } catch (error) {
       probe.failed.push(String(error?.message || error).slice(0, 120));
-      if (graphql) record(window.performance.now(), operationName(args), ['network error']);
+      if (graphql) {
+        record(window.performance.now(), operationName(args), ['network error'], save, emailGroup);
+      }
       throw error;
     } finally {
       probe.inFlight -= 1;
+      if (emailGroup) emailGroup.inFlight -= 1;
       if (emailSave) probe.emailSaves -= 1;
       if (save) {
         probe.checkoutSaves[save] -= 1;
@@ -253,6 +288,48 @@ export function backendProbe(window) {
       .filter((element) => element.getBoundingClientRect().height > 0)
       .map((element) => element.textContent.trim())
       .filter(Boolean))];
+    const emailField = document.getElementById('customer-email');
+    const emailFeedback = [...document.querySelectorAll(feedbackSelector)]
+      .filter((element) => element.getBoundingClientRect().height > 0
+        && !element.closest('[hidden], [inert]')
+        && (emailField?.closest('.dropin-field')?.contains(element)
+          || element.closest('.checkout__login-form, .checkout-login-form')))
+      .map((element) => element.textContent.trim()).filter(Boolean);
+    if (emailFeedback.some((text) => !visibleEmailFeedback.includes(text))) {
+      emailGroups.forEach((group) => {
+        if (group.revision === emailRevision && group.email.trim() === emailField?.value.trim()) {
+          group.shown = true;
+          probe.backendErrors.forEach((error) => {
+            if (error.feedbackGroup === group.id) Object.assign(error, { shown: true });
+          });
+        }
+      });
+    }
+    visibleEmailFeedback = emailFeedback;
+    ['shipping', 'billing'].forEach((kind) => {
+      const feedback = [...document.querySelectorAll(feedbackSelector)]
+        .filter((element) => element.getBoundingClientRect().height > 0
+          && !element.closest('[hidden], [inert]'))
+        .map((element) => ({
+          text: element.textContent.trim(),
+          scoped: Boolean(element.closest(`.checkout__${kind}-form`)),
+        })).filter(({ text }) => text);
+      const key = ({ text, scoped }) => JSON.stringify([text, scoped]);
+      const current = feedback.map(key);
+      const appeared = feedback
+        .filter((entry) => !probe.addressFeedback[kind].includes(key(entry)));
+      const events = appeared.map((entry) => ({ ...entry, at: now }));
+      probe.addressFeedbackEvents[kind].push(...events);
+      probe.addressFeedbackEvents[kind] = probe.addressFeedbackEvents[kind].slice(-20);
+      probe.backendErrors.forEach((error) => {
+        if (error.addressKind === kind && error.at <= now
+          && appeared.some(({ text, scoped }) => scoped
+            || error.messages.some((message) => text.includes(message)))) {
+          Object.assign(error, { addressShown: true });
+        }
+      });
+      probe.addressFeedback[kind] = current;
+    });
     if (texts.some((text) => !probe.visibleFeedback.includes(text))) {
       probe.feedbackAppearedAt.push(now);
       if (probe.feedbackAppearedAt.length > 20) probe.feedbackAppearedAt.shift();
@@ -266,8 +343,9 @@ export function backendProbe(window) {
     const kind = ['shipping', 'billing'].find((name) => event.target === saveBox(name));
     if (kind) probe.saveBoxChangedAt[kind] = window.performance.now();
   }, true);
-  ['input', 'change'].forEach((type) => document.addEventListener(type, () => {
+  ['input', 'change'].forEach((type) => document.addEventListener(type, (event) => {
     probe.lastInputAt = window.performance.now();
+    if (event.target.id === 'customer-email') emailRevision += 1;
   }, true));
   probe.fetch = window.fetch;
   poll();

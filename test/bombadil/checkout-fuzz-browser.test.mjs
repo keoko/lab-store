@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  mkdir, mkdtemp, rm, writeFile,
+  mkdir, mkdtemp, readFile, rm, writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { summarizeCampaign } from './campaign-report.mjs';
+import {
+  combineRunReports, createRunReport, recordTraceState, summarizeCampaign,
+} from './campaign-report.mjs';
 import { checkoutFieldIds } from './checkout-fuzz-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -40,7 +42,7 @@ test('sign-out cart property detects a failed merge but permits a matching merge
 async function runProbeFixture(context, {
   graphql, markup = '', afterResponse = '', properties, path = '/',
   requestBody = 'mutation setShippingAddressOnCart { x }', timeLimit = '9s',
-  specificationPath = specification, actionSource = '',
+  specificationPath = specification, actionSource = '', pageScript = '',
 }) {
   const parent = new URL('.bombadil/', root);
   await mkdir(parent, { recursive: true });
@@ -52,19 +54,38 @@ async function runProbeFixture(context, {
   const received = [];
   let served = 0;
   const server = createServer((request, response) => {
-    if (request.url === '/graphql') {
+    const module = request.url.match(/^\/scripts\/__dropins__\/(storefront-account|tools)\/([\w/.-]+)$/);
+    if (module && !module[2].split('/').includes('..')) {
+      const file = new URL(`node_modules/@dropins/${module[1]}/${module[2]}`, root);
+      readFile(file).then((content) => {
+        response.setHeader('Content-Type', module[2].endsWith('.css') ? 'text/css' : 'text/javascript');
+        response.end(content);
+      }, () => { response.writeHead(404).end(); });
+      return;
+    }
+    if (new URL(request.url, 'http://localhost').pathname === '/graphql') {
       let body = '';
       request.on('data', (chunk) => { body += chunk; });
       request.on('end', () => {
-        received.push(body);
+        const source = body || decodeURIComponent(request.url);
+        received.push(source);
         response.setHeader('Content-Type', 'application/json');
-        response.end(JSON.stringify(responses[Math.min(served, responses.length - 1)]));
+        const payload = typeof graphql === 'function'
+          ? graphql(source) : responses[Math.min(served, responses.length - 1)];
+        Promise.resolve(payload).then((value) => { response.end(JSON.stringify(value)); });
         served += 1;
       });
       return;
     }
     response.setHeader('Content-Type', 'text/html');
-    response.end(`<html><body>${markup}<script>
+    response.end(`<html><head><script type="importmap">
+      {"imports":{"@dropins/tools/":"/scripts/__dropins__/tools/"}}
+      </script></head><body>${markup}<script>
+      window.fixtureErrors = [];
+      window.addEventListener('error', event => window.fixtureErrors.push(event.message));
+      window.addEventListener('unhandledrejection', event =>
+        window.fixtureErrors.push(String(event.reason)));
+      </script><script type="module">${pageScript}</script><script>
       setTimeout(async () => {
         const response = await fetch('/graphql', {
           method: 'POST',
@@ -100,14 +121,206 @@ async function runProbeFixture(context, {
   });
   assert.equal(inspection.status, 0, inspection.error?.message || inspection.stderr);
   const rows = inspection.stdout.trim().split('\n').map(JSON.parse);
+  const report = createRunReport(trace);
+  rows.forEach((row) => recordTraceState(report, row));
   return {
     ...result,
+    report: combineRunReports([report]),
     received,
     backend: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'backend')?.value),
     actionNames: rows.map((row) => row.metadata.action?.Custom?.name).filter(Boolean),
+    states: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'campaignState')?.value),
+    progress: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'progress')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
+
+const countryResponse = {
+  data: {
+    countries: [
+      {
+        two_letter_abbreviation: 'US',
+        full_name_locale: 'United States',
+        available_regions: [
+          { id: 57, code: 'TX', name: 'Texas' }, { id: 12, code: 'CA', name: 'California' },
+        ],
+      },
+      {
+        two_letter_abbreviation: 'CA',
+        full_name_locale: 'Canada',
+        available_regions: [
+          { id: 74, code: 'ON', name: 'Ontario' },
+        ],
+      },
+      { two_letter_abbreviation: 'HK', full_name_locale: 'Hong Kong', available_regions: null },
+    ],
+    storeConfig: { countries_with_required_region: 'US,CA', optional_zip_countries: 'HK' },
+  },
+};
+
+test('address country switches update the real shipping and billing form controls', async (context) => {
+  const actionsModule = fileURLToPath(new URL('checkout-address-actions.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '28s',
+    properties: ['addressFieldsFollowCountry'],
+    requestBody: 'query GET_COUNTRIES_QUERY { countries { two_letter_abbreviation } }',
+    afterResponse: 'setTimeout(() => { window.bombadilFetchProbe.countryRules = null; }, 100);',
+    graphql: (body) => {
+      if (!body.includes('GET_ATTRIBUTES_FORM')) return countryResponse;
+      const fields = ['firstname', 'lastname', 'street', 'city', 'country_code', 'region', 'postcode', 'telephone'];
+      return {
+        data: {
+          attributesForm: {
+            items: fields.map((code, index) => ({
+              code,
+              label: code,
+              entity_type: 'CUSTOMER_ADDRESS',
+              frontend_input: code === 'country_code' ? 'SELECT' : 'TEXT',
+              frontend_class: '',
+              is_required: true,
+              is_unique: false,
+              default_value: '',
+              options: [],
+              multiline_count: code === 'street' ? 2 : 0,
+              sort_order: index,
+              validate_rules: [],
+            })),
+            errors: [],
+          },
+        },
+      };
+    },
+    markup: '<div class="checkout__shipping-form"></div><div class="checkout__billing-form"></div>',
+    pageScript: `
+      import { initialize, setEndpoint } from '/scripts/__dropins__/storefront-account/api.js';
+      import { initializers } from '@dropins/tools/initializer.js';
+      import { render } from '/scripts/__dropins__/storefront-account/render.js';
+      import AddressForm from '/scripts/__dropins__/storefront-account/containers/AddressForm.js';
+      setEndpoint(location.origin + '/graphql');
+      await initializers.mountImmediately(initialize, { langDefinitions: { default: {} } });
+      window.fixtureChanges = { shipping: [], billing: [] };
+      for (const kind of ['shipping', 'billing']) {
+        await render.render(AddressForm, {
+          fieldIdPrefix: kind, formName: kind, isOpen: true,
+          hideActionFormButtons: true, showShippingCheckBox: false, showBillingCheckBox: false,
+          inputsDefaultValueSet: {
+            firstName: 'Bombadil', lastName: 'Test', street: ['100 Test Street'], city: 'Austin',
+            postcode: '78758', telephone: '2025550100', countryCode: 'US',
+            region: { regionCode: 'TX', regionId: 57, region: 'Texas' },
+          },
+          onChange: values => window.fixtureChanges[kind].push(values),
+        })(document.querySelector('.checkout__' + kind + '-form'));
+      }
+      window.fixtureStep = 0;
+      document.addEventListener('change', event => {
+        if (event.target.id.endsWith('_country_code')) window.fixtureStep += 1;
+      });
+    `,
+    actionSource: `
+      import { extract } from '@antithesishq/bombadil/browser';
+      import { chooseCountry, readCountryRules } from ${JSON.stringify(actionsModule)};
+      const progress = extract(({ document, window }) => ({
+        ready: ['shipping', 'billing'].every(kind =>
+          document.getElementById(kind + '_country_code')?.options.length === 3),
+        step: window.fixtureStep ?? 0,
+        errors: window.fixtureErrors,
+        rulesKnown: Boolean(window.bombadilFetchProbe?.countryRules),
+        focused: window.fixtureFocused,
+        changes: window.fixtureChanges,
+      }));
+      const prepare = registerCustomAction('prepareCountrySwitch', async (document, window) => {
+        for (const kind of ['shipping', 'billing']) {
+          document.getElementById(kind + '_telephone').focus();
+          document.getElementById(kind + '_telephone').blur();
+          window.fixtureChanges[kind] = [];
+        }
+        window.fixtureFocused = true;
+      });
+      const steps = [
+        ['shipping', 'HK'], ['billing', 'HK'], ['shipping', 'CA'],
+        ['billing', 'CA'], ['shipping', 'US'], ['billing', 'US'],
+      ];
+      export const tick = actions(() => {
+        if (!progress.current.ready) return [pause()];
+        if (!progress.current.rulesKnown) return [readCountryRules()];
+        if (!progress.current.focused) return [prepare()];
+        return steps[progress.current.step]
+          ? [chooseCountry(...steps[progress.current.step])] : [pause()];
+      });
+    `,
+  });
+  const expectedRegions = { HK: [], CA: ['ON,74'], US: ['TX,57', 'CA,12'] };
+  ['shipping', 'billing'].forEach((kind) => {
+    const controls = result.states.flatMap((state) => state?.addressControls || [])
+      .filter((form) => form.kind === kind);
+    ['US', 'CA', 'HK'].forEach((country) => {
+      assert.ok(
+        controls.some((form) => form.country === country
+        && form.regionType === (country === 'HK' ? 'INPUT' : 'SELECT')
+        && form.regionRequired === (country !== 'HK')
+        && form.postcodeRequired === (country !== 'HK')
+        && JSON.stringify(form.regions) === JSON.stringify(expectedRegions[country])),
+        `${kind} must render ${country} rules: ${JSON.stringify({
+          controls: [...new Set(controls.map(JSON.stringify))], progress: result.progress.at(-1),
+        })}`,
+      );
+    });
+    assert.deepEqual(result.violations, [], result.output);
+    assert.deepEqual(result.progress.at(-1)?.errors, []);
+    assert.equal(result.progress.at(-1)?.step, 6, 'Both forms must switch back to US.');
+    assert.ok(result.progress.at(-1)?.changes[kind].some((change) => (
+      change.data.countryCode === 'HK' && change.isDataValid
+        && !change.data.region.regionCode
+    )), `${kind} must emit a valid country-only change so checkout can save it.`);
+  });
+  assert.ok(result.actionNames.includes('fuzzCheckoutCountry'));
+  assert.ok(result.actionNames.includes('readCheckoutCountryRules'));
+  assert.ok(result.received.every((body) => !/mutation/i.test(body)));
+});
+
+test('address country property detects stale postcode and region controls after a switch', async (context) => {
+  const result = await runProbeFixture(context, {
+    path: '/checkout',
+    timeLimit: '7s',
+    properties: ['addressFieldsFollowCountry'],
+    requestBody: 'query GET_COUNTRIES_QUERY { countries { two_letter_abbreviation } }',
+    graphql: countryResponse,
+    markup: `<div class="checkout__shipping-form">
+      <input id="shipping_firstname" value="Bombadil">
+      <select id="shipping_country_code"><option value="US">US</option><option value="HK">HK</option></select>
+      <select id="shipping_region" aria-required="true"><option value="TX,57">Texas</option>
+      <option value="CA,12">California</option></select>
+      <input id="shipping_postcode" aria-required="true"></div>`,
+    afterResponse: `document.getElementById('shipping_country_code').value = 'HK';
+      document.getElementById('shipping_country_code').dispatchEvent(new Event('change', { bubbles: true }));`,
+  });
+  assert.deepEqual(result.violations, ['addressFieldsFollowCountry']);
+});
+
+test('rejected address requires new visible feedback for that form or the backend message', async (context) => {
+  const cases = [
+    { feedback: '<div class="checkout__shipping-form"><span role="alert">Invalid address</span></div>', fails: false },
+    { feedback: `<div class="checkout__server-error">${phoneRejection}</div>`, fails: false },
+    { feedback: '<div class="checkout__billing-form"><span role="alert">Unrelated billing error</span></div>', fails: true },
+    { feedback: '<div hidden class="checkout__shipping-form"><span role="alert">Invalid address</span></div>', fails: true },
+    { feedback: '', fails: true },
+  ];
+  for (let index = 0; index < cases.length; index += 1) {
+    const { feedback, fails } = cases[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      path: '/checkout',
+      timeLimit: '7s',
+      properties: ['addressErrorsAreShown'],
+      graphql: { errors: [{ message: phoneRejection }] },
+      markup: `<div class="checkout__shipping-form"><span role="alert">Old error</span></div>
+        <div class="checkout__billing-form"><span role="alert">Invalid address</span></div>`,
+      afterResponse: `document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(feedback)});`,
+    });
+    assert.equal(result.violations.includes('addressErrorsAreShown'), fails, feedback);
+  }
+});
 
 const savedAddress = (id, city) => ({
   id,
@@ -211,6 +424,58 @@ test('a shipping form shown for a virtual cart fails', {
 
 const errorHint = '<div class="dropin-field__hint dropin-field__hint--error">Invalid phone</div>';
 
+test('overlapping email rejections share only new feedback for the same email edit', async (context) => {
+  const email = `${'a'.repeat(65)}@example.invalid`;
+  const peerUrl = `/graphql?query=${encodeURIComponent('query isEmailAvailable { x }')}`
+    + `&variables=${encodeURIComponent(JSON.stringify({ email }))}`;
+  const cases = [
+    { emailFeedback: true, editAgain: false, fails: false },
+    { emailFeedback: false, editAgain: false, fails: true },
+    { emailFeedback: true, editAgain: true, fails: true },
+  ];
+  for (let index = 0; index < cases.length; index += 1) {
+    const { emailFeedback, editAgain, fails } = cases[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      path: '/checkout',
+      timeLimit: '8s',
+      properties: ['backendErrorsAreShown'],
+      requestBody: JSON.stringify({
+        query: 'mutation setGuestEmail { x }', variables: { email },
+      }),
+      graphql: async (source) => {
+        if (source.includes('isEmailAvailable')) {
+          await new Promise((resolve) => { setTimeout(resolve, 750); });
+        }
+        return { errors: [{ message: 'Invalid email format' }] };
+      },
+      markup: `<div class="dropin-field" id="email-field">
+        <input id="customer-email" value="${email}"></div>
+        <div class="checkout__billing-form" id="billing"></div>`,
+      pageScript: `setTimeout(() => fetch(${JSON.stringify(peerUrl)}), 1400);`,
+      afterResponse: `
+        document.getElementById(${JSON.stringify(emailFeedback ? 'email-field' : 'billing')})
+          .insertAdjacentHTML('beforeend', '<span role="alert">Invalid email</span>');
+        ${editAgain ? `
+          await new Promise(resolve => setTimeout(resolve, 250));
+          document.getElementById('customer-email')
+            .dispatchEvent(new Event('input', { bubbles: true }));
+          await fetch(${JSON.stringify(peerUrl)});
+        ` : ''}
+      `,
+    });
+    const { errors } = result.backend.at(-1);
+    assert.equal(result.violations.includes('backendErrorsAreShown'), fails, JSON.stringify({
+      emailFeedback, editAgain, errors, output: result.output,
+    }));
+    assert.equal(
+      errors.filter((error) => error.operation === 'isEmailAvailable').length,
+      editAgain ? 2 : 1,
+    );
+    if (!fails) assert.ok(errors.every((error) => error.shown));
+  }
+});
+
 async function checkBackendFeedback(context, { showHint, staleHint }) {
   const result = await runProbeFixture(context, {
     graphql: { data: null, errors: [{ message: phoneRejection }] },
@@ -223,6 +488,12 @@ async function checkBackendFeedback(context, { showHint, staleHint }) {
   const observed = result.backend.some((value) => value?.errors.some((error) => (
     error.operation === 'setShippingAddressOnCart' && error.messages[0] === phoneRejection)));
   assert.ok(observed, 'The fixture must observe the backend error.');
+  if (!showHint) {
+    const [violation] = result.report.violations.filter(({ property }) => (
+      property === 'backendErrorsAreShown'));
+    assert.equal(violation?.message, `setShippingAddressOnCart: ${phoneRejection}`);
+    assert.equal(violation?.feedbackErrors[0].operation, 'setShippingAddressOnCart');
+  }
   return result;
 }
 

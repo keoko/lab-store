@@ -9,6 +9,7 @@ import {
   savedAddressKey, serverAddressBook, serverAddresses, serverCart, toggleSelectors,
 } from './checkout-fuzz-policy.mjs';
 import { combineRunReports, createRunReport, recordTraceState } from './campaign-report.mjs';
+import { emailRequestValue, feedbackContext } from './checkout-feedback-policy.mjs';
 
 const campaignArgs = ['--scope', 'checkout', '--allow-cart', '--fuzz'];
 
@@ -500,6 +501,75 @@ test('checkout race violations report the concrete mismatch', () => {
   assert.equal(combineRunReports([report]).violations[0].message, 'method: payment method differs');
 });
 
+test('feedback reports retain the timed-out rejection, not a newer or already resolved error', () => {
+  const original = {
+    at: 100, operation: 'setShippingAddressOnCart', messages: ['Invalid Phone Number'],
+  };
+  const newer = { at: 5500, operation: 'setBillingAddress', messages: ['City required'] };
+  const report = createRunReport('trace-0.bin');
+  ['backendErrorsAreShown', 'addressErrorsAreShown'].forEach((name) => {
+    recordTraceState(report, {
+      index: 10,
+      metadata: {
+        state: { url: 'http://localhost:3000/checkout' },
+        action: null,
+        snapshots: [{
+          name: 'backend',
+          value: {
+            page: 'page',
+            now: 6000,
+            errors: [{ ...original, superseded: true, shown: true }, newer],
+          },
+        }],
+        violations: [{
+          name,
+          violation: {
+            Always: {
+              violation: {
+                Eventually: {
+                  subformula: { Thunk: { function: feedbackContext('page', original) } },
+                  reason: { TimedOut: 6000000 },
+                },
+              },
+            },
+          },
+        }],
+      },
+    });
+  });
+  const { violations } = combineRunReports([report]);
+  assert.equal(violations.length, 2);
+  violations.forEach((violation) => {
+    assert.equal(violation.message, 'setShippingAddressOnCart: Invalid Phone Number');
+    assert.deepEqual(violation.feedbackErrors, [{ page: 'page', ...original }]);
+  });
+});
+
+test('email feedback correlation reads known request variables without guessing opaque values', () => {
+  const variables = { email: 'test@example.invalid' };
+  assert.equal(emailRequestValue(
+    'setGuestEmail',
+    '/graphql',
+    JSON.stringify({ variables }),
+  ), variables.email);
+  assert.equal(emailRequestValue(
+    'isEmailAvailable',
+    `/graphql?variables=${encodeURIComponent(JSON.stringify(variables))}`,
+    '',
+  ), variables.email);
+  assert.equal(emailRequestValue(
+    'setBillingAddress',
+    '/graphql',
+    JSON.stringify({ variables }),
+  ), null);
+  assert.equal(emailRequestValue('setGuestEmail', '/graphql', 'mutation setGuestEmail { x }'), null);
+  assert.equal(emailRequestValue(
+    'setGuestEmail',
+    '/graphql',
+    JSON.stringify({ variables: { email: 123 } }),
+  ), null);
+});
+
 test('campaign reporting counts distinct inputs, repeated violations, resets and order attempts', () => {
   const first = createRunReport('trace-0.bin');
   const row = (index, action, changes = {}) => ({
@@ -562,7 +632,21 @@ test('campaign reporting counts distinct inputs, repeated violations, resets and
           ],
         },
       }],
-      violations: [{ name: 'backendErrorsAreShown', violation: {} }],
+      violations: [{
+        name: 'backendErrorsAreShown',
+        violation: {
+          Eventually: {
+            subformula: {
+              Thunk: {
+                function: feedbackContext('page', {
+                  operation: 'setShippingAddressOnCart', messages: ['Invalid Phone Number'],
+                }),
+              },
+            },
+            reason: { TimedOut: 1 },
+          },
+        },
+      }],
     },
   });
   const [unshown] = silent.violations.values();

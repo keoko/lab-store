@@ -221,10 +221,33 @@ UI text *newly* appears: `.dropin-field__hint--error`, `.dropin-alert-banner`,
 `.dropin-in-line-alert`, `[role="alert"]` or `.checkout__server-error`.
 `backendErrorsAreShown` requires new error UI after every backend error within
 four seconds, unless the shopper leaves the page or a later save of the same
-operation succeeds first (the newer value replaced the rejected one). Error UI already visible before
-the error does not count. Feedback anywhere on the page counts, so an unrelated
+operation succeeds first (the newer value replaced the rejected one).
+Overlapping email-save and availability requests for the same email edit can share
+one newly visible email-field error, even if it appears before the second response.
+Editing the email again or showing unrelated feedback does not share that acknowledgment.
+Other error UI already visible before the error does not count. Feedback anywhere on the page counts, so an unrelated
 hint appearing at the same time can mask a silent error. A clean checkout load
 returned no GraphQL errors (0 of 17 calls), so no backend error is exempt.
+
+**Country-dependent address forms.** `fuzzCheckoutCountry` switches an offered
+shipping or billing country with focus, input/change and blur events, then holds it
+for 3.5 seconds. Focus matters: the account form uses it to revalidate country-dependent
+required fields before saving. `addressFieldsFollowCountry`
+requires the region control (select with exactly that country's regions, or free
+text without regions), region requiredness, and postcode requiredness to match
+Commerce's `countries`, `countries_with_required_region` and `optional_zip_countries`
+within three seconds. No country rules are hardcoded. The probe observes the metadata
+response; `readCheckoutCountryRules` reads the account API if it was loaded before
+the probe. Hidden forms and countries without known metadata are inconclusive.
+Browser regressions render the installed account AddressForm used by checkout and
+switch both forms between US, Canada and Hong Kong using fixture metadata.
+
+`addressErrorsAreShown` additionally requires a rejected shipping/billing save to
+show newly visible feedback in that address form, or a global error containing the
+backend message, within four seconds. An unrelated billing hint cannot acknowledge
+a shipping rejection; hidden or pre-existing feedback cannot acknowledge either.
+A later accepted save of the same operation supersedes the rejection, as above.
+These checks concern the rendered form, not the backend address rules covered by Hegel.
 
 `fuzzCheckoutFieldAndHold` sets a field and leaves it for four seconds, so the
 debounced save and any error UI land before the next edit. Drop-ins also log
@@ -233,9 +256,12 @@ by `backendErrorsAreShown` instead of `noConsoleErrors`, but only when the probe
 recorded a backend error on the same page in the previous ten seconds. Other
 console errors still fail `noConsoleErrors`.
 
-Violation reports for `backendErrorsAreShown` name the operation and backend
-message of each unshown error, for example
+Violation reports for both feedback properties retain the operation, backend message,
+page and response time of the rejection whose four-second obligation failed, even
+after a late successful retry or newer rejection. For example:
 `setShippingAddressOnCartAndUseAsBilling: "firstname" is required. Enter and try again.`
+Older traces without that captured context keep their original generic failure rather
+than guessing a cause from whichever errors remain at reporting time.
 
 `billingFollowsShipping` checks that, while "same as shipping" is checked, the
 billing address the server returns equals the shipping address within five

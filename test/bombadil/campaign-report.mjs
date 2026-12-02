@@ -3,11 +3,12 @@ import { readdir } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { orderCheckoutProblems } from './checkout-fuzz-policy.mjs';
+import { feedbackViolationErrors } from './checkout-feedback-policy.mjs';
 
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
   'fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutToggle', 'fuzzCheckoutRegion', 'fuzzCheckoutMethod', 'restoreCheckoutFields',
-  'fuzzEmailThenPlaceOrder', 'fuzzCheckoutThenPlaceOrder',
+  'fuzzEmailThenPlaceOrder', 'fuzzCheckoutThenPlaceOrder', 'fuzzCheckoutCountry',
 ]);
 
 export function createRunReport(trace) {
@@ -52,7 +53,7 @@ export function recordTraceState(report, row) {
     report.actionKinds.add(name);
     if (mutationNames.has(name)) report.mutations += 1;
     if (['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutMethod',
-      'fuzzCheckoutThenPlaceOrder'].includes(name)) {
+      'fuzzCheckoutThenPlaceOrder', 'fuzzCheckoutCountry'].includes(name)) {
       report.inputPairs.add(JSON.stringify(action.Custom.arguments));
       report.recentInputs = [...report.recentInputs, action.Custom.arguments].slice(-5);
     }
@@ -88,13 +89,15 @@ export function recordTraceState(report, row) {
   });
   metadata.violations.forEach((violation) => {
     const backend = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')?.value;
-    const unshown = backend?.errors?.filter((error) => !error.shown && !error.superseded)
-      .map((error) => `${error.operation}: ${error.messages.join(' | ')}`) || [];
+    const feedbackErrors = feedbackViolationErrors(violation.violation);
     const checkoutProblems = (backend?.blockedOrders || []).flatMap((order) => (
       orderCheckoutProblems(order).map((problem) => `${order.kind || 'order'}: ${problem}`)
     ));
     let details = messages(violation.violation);
-    if (violation.name === 'backendErrorsAreShown' && unshown.length) details = unshown;
+    if (['backendErrorsAreShown', 'addressErrorsAreShown'].includes(violation.name)
+      && feedbackErrors.length) {
+      details = feedbackErrors.map((error) => `${error.operation}: ${error.messages.join(' | ')}`);
+    }
     if (violation.name === 'placeOrderUsesShownCheckout' && checkoutProblems.length) {
       details = checkoutProblems;
     }
@@ -106,6 +109,7 @@ export function recordTraceState(report, row) {
       reports: 0,
       firstState: row.index,
       recentInputs: report.recentInputs,
+      ...(feedbackErrors.length ? { feedbackErrors } : {}),
       diagnostics: metadata.snapshots.find((snapshot) => snapshot.name === 'loadDiagnostics')
         ?.value || null,
     };

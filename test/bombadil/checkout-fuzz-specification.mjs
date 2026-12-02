@@ -1,4 +1,6 @@
-import { always, eventually } from '@antithesishq/bombadil';
+import {
+  always, eventually, Pure, Thunk,
+} from '@antithesishq/bombadil';
 import {
   actions, extract, registerCustomAction, weighted,
 } from '@antithesishq/bombadil/browser';
@@ -14,6 +16,9 @@ import { filterConsoleErrors } from './console-policy.mjs';
 import {
   applyEdit, checkoutRaceValues, checkoutThenPlaceOrder, offlinePayments, safePlaceOrderButton,
 } from './checkout-race-actions.mjs';
+import { addressControlProblems, captureAddressControls } from './checkout-address-policy.mjs';
+import { chooseCountry, readCountryRules } from './checkout-address-actions.mjs';
+import { feedbackContext } from './checkout-feedback-policy.mjs';
 
 export {
   noUncaughtExceptions,
@@ -39,6 +44,7 @@ const backend = extract(({ window }) => {
     addressBookBaseline: window.sessionStorage.getItem('bombadil-address-book'),
     saveFlagMismatches: probe.saveFlagMismatches,
     inFlight: probe.inFlight,
+    countryRules: probe.countryRules,
     lastResponseAt: Math.round(probe.lastResponseAt),
     lastInputAt: Math.round(probe.lastInputAt),
     // Each order request with the latest cart email whose response arrived before it.
@@ -92,6 +98,7 @@ const campaignState = extract(({ document, window }) => {
   return {
     path: window.location.pathname,
     fields: checkoutFieldIds.filter((id) => visible(document.getElementById(id))),
+    addressControls: captureAddressControls(document),
     fieldValues: Object.fromEntries(Object.keys(checkoutRaceValues)
       .map((id) => [id, document.getElementById(id)?.value ?? null])),
     toggles: toggleSelectors.filter((selector) => visible(document.querySelector(selector)?.closest('label')
@@ -99,7 +106,7 @@ const campaignState = extract(({ document, window }) => {
     regions: ['shipping_region', 'billing_region'].flatMap((id) => {
       const element = document.getElementById(id);
       return visible(element) && element.options
-        ? [...element.options].filter((option) => ['Texas', 'California', 'New York'].includes(option.textContent))
+        ? [...element.options].filter((option) => option.value && !option.disabled)
           .map((option) => ({ id, value: option.value }))
         : [];
     }),
@@ -179,8 +186,8 @@ const region = registerCustomAction('fuzzCheckoutRegion', async (document, windo
   if (window.location.pathname !== '/checkout'
     || !['shipping_region', 'billing_region'].includes(id)) return;
   const element = document.getElementById(id);
-  if (!element || element.disabled
-    || ![...element.options].some((option) => option.value === value)) return;
+  if (!element || element.disabled || !element.options
+    || ![...element.options].some((option) => option.value === value && !option.disabled)) return;
   element.value = value;
   element.dispatchEvent(new window.Event('change', { bubbles: true }));
 });
@@ -257,6 +264,13 @@ const exploring = () => checkoutState.current.prepared && !checkoutState.current
 export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.current.prepared);
 
 export const checkoutMutations = weighted([
+  [3, actions(() => {
+    if (campaignState.current.path !== '/checkout'
+      || !campaignState.current.addressControls.length) return [];
+    if (!backend.current.countryRules) return [readCountryRules()];
+    return campaignState.current.addressControls.flatMap(({ kind, country, countries }) => countries
+      .filter((value) => value !== country).map((value) => chooseCountry(kind, value)));
+  }).when(exploring)],
   [12, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
     .map((value) => edit(id, value)))).when(exploring)],
   [4, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
@@ -311,12 +325,35 @@ export const checkoutAmountsAreValid = always(() => campaignState.current.amount
 // page, unless a later save of the same operation is accepted first. Feedback for any field
 // counts, so concurrent unrelated hints can mask a silent error.
 const resolved = (error) => error.shown || error.superseded;
-export const backendErrorsAreShown = always(() => {
+function feedbackIsShown(addressOnly) {
   const { page, errors } = backend.current;
-  const pending = errors.filter((error) => !resolved(error)).map((error) => error.at);
+  const acknowledged = (error) => (addressOnly
+    ? error.addressShown || error.superseded : resolved(error));
+  const pending = errors.filter((error) => (!addressOnly || error.addressKind)
+    && !acknowledged(error));
+  // Label each obligation separately so a late retry or newer rejection cannot change its cause.
+  return pending.reduce((formula, error) => formula.and(eventually(new Thunk(
+    feedbackContext(page, error),
+    () => new Pure('feedback shown or rejection superseded', backend.current.page !== page
+      || backend.current.errors.some((current) => current.at === error.at
+        && acknowledged(current))),
+  )).within(4, 'seconds')), new Pure('no pending feedback', true));
+}
+
+export const backendErrorsAreShown = always(() => feedbackIsShown(false));
+
+export const addressErrorsAreShown = always(() => feedbackIsShown(true));
+
+export const addressFieldsFollowCountry = always(() => {
+  const { page } = backend.current;
+  const selected = campaignState.current.addressControls;
   return eventually(() => backend.current.page !== page
-    || pending.every((at) => backend.current.errors.some((error) => error.at === at
-      && resolved(error)))).within(4, 'seconds');
+    || campaignState.current.path !== '/checkout'
+    || selected.every((form) => {
+      const current = campaignState.current.addressControls.find(({ kind }) => kind === form.kind);
+      return !current || current.country !== form.country
+        || addressControlProblems(current, backend.current.countryRules).length === 0;
+    })).within(3, 'seconds');
 });
 
 // While "bill to shipping" is checked, the cart's server billing address must converge on its
