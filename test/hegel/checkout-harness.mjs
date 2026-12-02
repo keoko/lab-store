@@ -103,10 +103,28 @@ function resolveRegion(
 // A name is invalid only if its first run of allowed characters isn't the whole name, so a
 // name of disallowed characters alone passes. City and phone allow only their characters.
 // Commerce's \s is PCRE's: Unicode separators plus ASCII whitespace, NEL and U+180E.
+// Commerce's PCRE knows Unicode 15.0, so letters, marks, digits and separators assigned since
+// (NEWER, from DerivedAge.txt 17.0) are not allowed there.
+const NEWER = [
+  '\\u{88F}\\u{897}\\u{C5C}\\u{CDC}\\u{1ACF}-\\u{1ADD}\\u{1AE0}-\\u{1AEB}',
+  '\\u{1C89}-\\u{1C8A}\\u{A7CB}-\\u{A7CF}\\u{A7D2}\\u{A7D4}\\u{A7DA}-\\u{A7DC}\\u{A7F1}',
+  '\\u{105C0}-\\u{105F3}\\u{10940}-\\u{10959}\\u{10D40}-\\u{10D65}\\u{10D69}-\\u{10D6D}',
+  '\\u{10D6F}-\\u{10D85}\\u{10EC2}-\\u{10EC7}\\u{10EFA}-\\u{10EFC}\\u{11380}-\\u{11389}',
+  '\\u{1138B}\\u{1138E}\\u{11390}-\\u{113B5}\\u{113B7}-\\u{113C0}\\u{113C2}\\u{113C5}',
+  '\\u{113C7}-\\u{113CA}\\u{113CC}-\\u{113D3}\\u{113E1}-\\u{113E2}\\u{116D0}-\\u{116E3}',
+  '\\u{11B60}-\\u{11B67}\\u{11BC0}-\\u{11BE0}\\u{11BF0}-\\u{11BF9}\\u{11DB0}-\\u{11DDB}',
+  '\\u{11DE0}-\\u{11DE9}\\u{11F5A}\\u{13460}-\\u{143FA}\\u{16100}-\\u{16139}',
+  '\\u{16D40}-\\u{16D6C}\\u{16D70}-\\u{16D79}\\u{16EA0}-\\u{16EB8}\\u{16EBB}-\\u{16ED3}',
+  '\\u{16FF2}-\\u{16FF3}\\u{187F8}-\\u{187FF}\\u{18CFF}\\u{18D09}-\\u{18D1E}',
+  '\\u{18D80}-\\u{18DF2}\\u{1CCF0}-\\u{1CCF9}\\u{1E5D0}-\\u{1E5FA}\\u{1E6C0}-\\u{1E6DE}',
+  '\\u{1E6E0}-\\u{1E6F5}\\u{1E6FE}-\\u{1E6FF}\\u{2B73A}-\\u{2B73F}\\u{2CEA2}-\\u{2CEAD}',
+  '\\u{2EBF0}-\\u{2EE5D}\\u{323B0}-\\u{33479}',
+].join('');
 const S = '\\p{Z}\\t\\n\\v\\f\\r\\x85\\u180e';
-const NAME_RUN = new RegExp(`[\\p{L}\\p{M},\\-_.'’\`&${S}\\p{Nd}]{1,255}`, 'u');
-const CITY = new RegExp(`^[\\p{L}\\p{M}${S}\\p{Nd}\\-_'’.,&()]+$`, 'u');
-const PHONE = new RegExp(`^[\\p{Nd}${S}+\\-()./]+$`, 'u');
+const known = (chars) => `(?:(?![${NEWER}])[${chars}])`;
+const NAME_RUN = new RegExp(`${known(`\\p{L}\\p{M},\\-_.'’\`&${S}\\p{Nd}`)}{1,255}`, 'u');
+const CITY = new RegExp(`^${known(`\\p{L}\\p{M}${S}\\p{Nd}\\-_'’.,&()`)}+$`, 'u');
+const PHONE = new RegExp(`^${known(`\\p{Nd}${S}+\\-()./`)}+$`, 'u');
 const validName = (value) => {
   const run = value.match(NAME_RUN);
   return !run || run[0] === value;
@@ -285,7 +303,19 @@ function savedResponse(backend, address, key, { region, serverError }) {
   return { data: { cart } };
 }
 
-function cartAddress(address) {
+// The shipping address Commerce stores for valid input, and the billing address it copies from
+// it for `same_as_shipping`. Copying the shipping address trims its phone number.
+export const storedShippingAddress = (address, previous) => storedAddress(
+  address,
+  previous,
+  savedRegion(address, previous),
+);
+export const billingFromShipping = (shipping) => ({
+  ...structuredClone(shipping),
+  telephone: shipping.telephone && phpTrim(shipping.telephone),
+});
+
+export function cartAddress(address) {
   return {
     city: address.city,
     company: address.company,
@@ -345,12 +375,7 @@ export function createBackend() {
     setBillingAddressOnCart: ({ billingAddress }) => {
       if (billingAddress.same_as_shipping) {
         if (!backend.cart.shipping) return { errors: ['Could not use the "same_as_shipping" option, because the shipping address has not been set.'] };
-        // Copying the shipping address trims its phone number.
-        const { telephone } = backend.cart.shipping;
-        backend.cart.billing = {
-          ...structuredClone(backend.cart.shipping),
-          telephone: telephone && phpTrim(telephone),
-        };
+        backend.cart.billing = billingFromShipping(backend.cart.shipping);
         return { data: { cart: backend.checkoutCart() } };
       }
       const errors = addressErrors(billingAddress.address, 'billing');

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import * as gs from '@hegeldev/hegel/generators';
 import { deliverEvents, loadDropin } from './dropin-realm.mjs';
+import { billingFromShipping, cartAddress, storedShippingAddress } from './checkout-harness.mjs';
 
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
@@ -139,6 +140,12 @@ export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
 
 const money = (value) => ({ currency: 'USD', value });
 const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
+// Saving shipping on a cart over the limit (one add of several lines can get there) fails
+// when an ADB150 or ADB156 line alone reaches the limit. Other products don't; Admin shows no
+// product setting that explains it, so this follows observed sandbox behavior.
+export const shippingFailsOverLimit = (lines, maxQuantity = 3) => total(lines) > maxQuantity
+  && lines.some(({ sku, quantity }) => ['ADB150', 'ADB156'].includes(sku)
+    && quantity >= maxQuantity);
 
 // An in-memory Commerce that follows sandbox behavior, checked by cart-model.test.mjs:
 // - a line may not make the cart exceed `maxQuantity`: the cart's total before the request,
@@ -158,7 +165,8 @@ const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
 //   out-of-stock variant, is a `user_errors` entry.
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
-  'APPLY_COUPONS_TO_CART_MUTATION', 'setShippingAddressOnCart', 'setShippingMethodsOnCart']);
+  'APPLY_COUPONS_TO_CART_MUTATION', 'setShippingAddressOnCart',
+  'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart']);
 
 export function createCartBackend({
   maxQuantity = 3, holdResponses = false, customerLines = [],
@@ -239,15 +247,16 @@ export function createCartBackend({
   const ratesFor = (cart, lines) => {
     if (!cart.shipping) return [];
     const { subtotal, discount } = priced(cart.coupons[0], lines);
-    return shippingRates(cart.shipping.country, total(lines), cents(subtotal - discount));
+    return shippingRates(cart.shipping.country_code, total(lines), cents(subtotal - discount));
   };
   // After a change to a cart with lines, Commerce drops a selected method it no longer offers;
-  // it does not select it again when it comes back. An empty cart keeps its method.
+  // it does not select it again when it comes back. An empty cart keeps its method and the
+  // method's last rate (`methodPrice`).
   const settleShipping = (cart) => {
-    if (cart.lines.length > 0 && cart.method
-      && !ratesFor(cart, cart.lines).some(({ carrier_code: code }) => code === cart.method)) {
-      cart.method = null;
-    }
+    if (cart.lines.length === 0 || !cart.method) return;
+    const rate = ratesFor(cart, cart.lines).find(({ carrier_code: code }) => code === cart.method);
+    if (rate) cart.methodPrice = rate.amount.value;
+    else cart.method = null;
   };
 
   const cartJson = (cartId, lines) => {
@@ -257,9 +266,13 @@ export function createCartBackend({
       items, subtotal, discount, discountJson,
     } = priced(coupon, lines);
     const rates = lines.length > 0 ? ratesFor(stored, lines) : [];
-    // An empty cart shows its selected method at no cost.
+    // An empty cart shows its selected method at no cost, though its prices with and without
+    // tax stay at the last rate.
     const selected = stored.method && (lines.length === 0
-      ? shippingMethodJson(stored.method, 0)
+      ? {
+        ...shippingMethodJson(stored.method, stored.methodPrice),
+        amount: money(0),
+      }
       : rates.find(({ carrier_code: code }) => code === stored.method));
     const shippingAmount = selected ? selected.amount.value : 0;
     const cart = structuredClone(fixture.cart);
@@ -274,10 +287,15 @@ export function createCartBackend({
       .forEach((key) => { cart.prices[key] = money(cents(subtotal - discount + shippingAmount)); });
     cart.prices.discounts = discount > 0 ? discountJson(discount) : null;
     cart.applied_coupons = coupon ? [{ code: coupon }] : null;
+    Object.assign(cart, {
+      email: null,
+      billing_address: stored.billing && cartAddress(stored.billing),
+      available_payment_methods: [],
+      selected_payment_method: { code: '', title: '', purchase_order_number: null },
+    });
     cart.shipping_addresses = stored.shipping ? [{
-      country: { code: stored.shipping.country },
-      region: { code: null },
-      postcode: null,
+      ...cartAddress(stored.shipping),
+      same_as_billing: false,
       available_shipping_methods: rates,
       selected_shipping_method: selected ? selectedMethodJson(selected) : null,
     }] : [];
@@ -301,15 +319,15 @@ export function createCartBackend({
   };
 
   const tooMany = { code: 'UNDEFINED', message: 'You have reached the maximum amount of items.' };
-  // Saving shipping on a cart over the limit (one add of several lines can get there) fails
-  // when an ADB150 or ADB156 line alone reaches the limit. Other products don't; Admin shows
-  // no product setting that explains it, so this follows observed sandbox behavior.
-  const lineAtLimitOverLimit = ({ lines }) => total(lines) > maxQuantity
-    && lines.some(({ sku, quantity }) => ['ADB150', 'ADB156'].includes(sku)
-      && quantity >= maxQuantity);
+  const lineAtLimitOverLimit = ({ lines }) => shippingFailsOverLimit(lines, maxQuantity);
 
   const resolvers = {
     STORE_CONFIG_QUERY: () => ({ data: { storeConfig: fixture.storeConfig } }),
+    getStoreConfig: () => ({ data: { storeConfig: fixture.storeConfig } }),
+    getCart: ({ cartId }) => {
+      const { cart, error } = cartForUser(cartId, 'cart');
+      return error ?? { data: { cart: cartJson(cartId, cart.lines) } };
+    },
     CREATE_GUEST_CART_MUTATION: () => {
       if (backend.signedIn) return failure('createGuestCart', 'Use `Query.customerCart` for logged in customer.', 'graphql-already-exists');
       const cartId = `cart-${carts.size}`;
@@ -480,10 +498,25 @@ export function createCartBackend({
       const field = 'setShippingAddressesOnCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
-      cart.shipping = { country: address.country_code.toUpperCase() };
+      cart.shipping = storedShippingAddress(address, cart.shipping);
       settleShipping(cart);
       if (lineAtLimitOverLimit(cart)) return { ...failure(field, tooMany.message, 'graphql-input'), committed: true };
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+    },
+    // Checkout's save when billing is the shipping address: the billing field runs even when
+    // the shipping field fails after saving.
+    setShippingAddressOnCartAndUseAsBilling: (variables) => {
+      const shipping = resolvers.setShippingAddressOnCart(variables);
+      const { cart } = cartForUser(variables.cartId, 'setBillingAddressOnCart');
+      if (!cart?.shipping) return shipping;
+      cart.billing = billingFromShipping(cart.shipping);
+      return {
+        ...shipping,
+        data: {
+          setShippingAddressesOnCart: shipping.data.setShippingAddressesOnCart,
+          setBillingAddressOnCart: { cart: cartJson(variables.cartId, cart.lines) },
+        },
+      };
     },
     // A method Commerce doesn't offer fails, and clears the one selected before.
     setShippingMethodsOnCart: ({ cartId, shippingMethods }) => {
@@ -508,6 +541,7 @@ export function createCartBackend({
         return invalid(`The shipping information was unable to be saved. Error: "${tooMany.message}"`);
       }
       cart.method = carrier;
+      settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
   };

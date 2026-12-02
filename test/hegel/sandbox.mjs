@@ -36,6 +36,7 @@ export async function storedCart(cartId) {
     shipping_addresses {
       firstname street city country { code }
       available_shipping_methods { carrier_code amount { value } }
+      selected_shipping_method { carrier_code amount { value } }
     }
     billing_address { firstname street city country { code } }
   } }`, { cartId });

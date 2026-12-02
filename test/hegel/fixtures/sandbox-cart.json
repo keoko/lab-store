@@ -549,7 +549,10 @@
       "value": 0
     },
     "cart_gift_wrapping": "1",
-    "cart_printed_card": "1"
+    "cart_printed_card": "1",
+    "is_checkout_agreements_enabled": false,
+    "is_guest_checkout_enabled": true,
+    "is_one_page_checkout_enabled": true
   },
   "configurableItem": {
     "__typename": "ConfigurableCartItem",
