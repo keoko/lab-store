@@ -4,7 +4,7 @@ import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
   acceptedAddressInput, addressFromBackend, addressFromModel, addressInput, createBackend,
-  loadCheckout,
+  loadCheckout, savesWithError,
 } from './checkout-harness.mjs';
 import { knownGap } from './known-gap.mjs';
 import { track } from './calls.mjs';
@@ -12,7 +12,9 @@ import { track } from './calls.mjs';
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 
 // Most random addresses break some rule, so half the draws come from accepted addresses.
-const address = gs.oneOf(acceptedAddressInput, addressInput);
+// Addresses Commerce saves and then fails on are a separate known gap (numeric region text).
+const address = gs.oneOf(acceptedAddressInput, addressInput)
+  .filter((input) => !savesWithError(input));
 const acceptedAddress = acceptedAddressInput;
 
 function settledCheck(state) {
@@ -126,6 +128,21 @@ test('known gap (partial address commit): a rejected shipping address with bill-
   assert.deepEqual(committedBilling, addressFromBackend(backend.cart.shipping), 'Commerce still copies shipping to billing');
   assert.deepEqual(addressFromModel(checkout.publishedCart().billingAddress), committedBilling, 'checkout shows the committed billing');
 }, /^checkout shows the committed billing$/));
+
+// Confirmed against the sandbox: Commerce saves an address whose region text is a number that
+// isn't a 32-bit integer, then fails with "Internal server error", so checkout publishes nothing.
+test('known gap (saved with server error): checkout shows an address Commerce saved before failing', () => knownGap(async () => {
+  const backend = createBackend();
+  const checkout = await loadCheckout({ fetch: backend.fetch });
+  checkout.setBillToShipping(false);
+  await assert.rejects(checkout.setShippingAddress({
+    address: {
+      firstName: 'Ada', lastName: 'Lovelace', street: ['1 Main St'], city: 'London', countryCode: 'GB', region: '1.5', telephone: '555-0100',
+    },
+  }), /Internal server error/);
+  assert.ok(backend.cart.shipping, 'Commerce saved the address');
+  assert.deepEqual(addressFromModel(checkout.publishedCart()?.shippingAddresses?.[0]), addressFromBackend(backend.cart.shipping), 'checkout shows the saved shipping address');
+}, /^checkout shows the saved shipping address$/));
 
 test('resaving the published shipping address preserves the backend address', async () => {
   await hegel.testAsync(async (tc) => {

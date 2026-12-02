@@ -33,6 +33,8 @@ const POSTCODE_OPTIONAL = new Set(COUNTRIES.optionalPostcode);
 const blank = (value) => /^[ \t\n\r\v\f]*$/.test(value ?? '');
 // PHP's trim, which also strips NUL.
 const phpTrim = (value) => value.replace(/^[ \t\n\r\0\v]+|[ \t\n\r\0\v]+$/g, '');
+// Commerce stores the street as its lines joined by newlines and trimmed.
+const streetLines = (lines) => phpTrim(lines.join('\n')).split('\n');
 const blankStreet = (lines) => !phpTrim(lines.join('\n'));
 export const STREET_LINES = 2;
 const regionJson = ({ id, code, name }) => ({ code, label: name, region_id: id });
@@ -81,9 +83,10 @@ function resolveRegion(
     if (required && otherCode) return { error: mismatch };
     return { region: regionJson(region) };
   }
-  const byCode = text && country.regions
-    .find(({ code }) => code.toUpperCase() === text.toUpperCase());
-  if (byCode) return { region: regionJson(byCode) };
+  const byCode = text ? country.regions
+    .filter(({ code }) => code.toUpperCase() === text.toUpperCase()) : [];
+  if (byCode.length > 1) return { error: 'Region input is ambiguous. Specify region_id.' };
+  if (byCode.length) return { region: regionJson(byCode[0]) };
   // PHP treats "0" as empty.
   if (text === '0') {
     return required ? { error: 'Region is required.' }
@@ -109,6 +112,8 @@ const validName = (value) => {
   return !run || run[0] === value;
 };
 const FORMATS = [
+  // Commerce counts lines again as it would store them, so a line with newlines can exceed it.
+  ['street', (lines) => streetLines(lines).length <= STREET_LINES, `"Street Address" cannot contain more than ${STREET_LINES} lines.`],
   ['firstname', validName, 'First Name is not valid!'],
   ['lastname', validName, 'Last Name is not valid!'],
   ['city', (value) => CITY.test(value), "Invalid City. Please use letters, numbers, spaces,\n                and the following characters: - _ ' ’ . , & ( )"],
@@ -193,6 +198,19 @@ export const addressInput = gs.composite((tc) => {
   };
 });
 
+// The mutation input the drop-in sends for `addressInput`.
+export const mutationAddress = (input) => JSON.parse(JSON.stringify({
+  firstname: input.firstName,
+  lastname: input.lastName,
+  street: input.street,
+  city: input.city,
+  country_code: input.countryCode,
+  region: input.region,
+  region_id: input.regionId,
+  postcode: input.postcode,
+  telephone: input.telephone,
+}));
+
 // Input Commerce accepts, drawn directly: filtering `addressInput` rejects most draws.
 export const acceptedAddressInput = gs.composite((tc) => {
   const code = tc.draw(countryCode([]), 'country');
@@ -207,27 +225,23 @@ export const acceptedAddressInput = gs.composite((tc) => {
     lastName: tc.draw(acceptedText('lastname', NAMES), 'lastName'),
     street: tc.draw(gs.arrays(gs.oneOf(text(STREETS), gs.just('')), {
       minSize: 1, maxSize: STREET_LINES,
-    }).filter((lines) => !blankStreet(lines)), 'street'),
+    }).filter((lines) => !blankStreet(lines) && formatted('street')(lines)), 'street'),
     city: tc.draw(acceptedText('city', ['Austin', 'Berlin']), 'city'),
     countryCode: code,
     ...tc.draw(regionFor(country, regionKinds), 'region'),
     postcode: tc.draw(postcode, 'postcode'),
     telephone: tc.draw(phone, 'telephone'),
   };
-});
+  // A few rare cases, such as region codes shared by several regions, are left to the model.
+}).filter((input) => !addressErrors(mutationAddress(input)).length && !savesWithError(input));
 
-// The mutation input the drop-in sends for `addressInput`.
-export const mutationAddress = (input) => JSON.parse(JSON.stringify({
-  firstname: input.firstName,
-  lastname: input.lastName,
-  street: input.street,
-  city: input.city,
-  country_code: input.countryCode,
-  region: input.region,
-  region_id: input.regionId,
-  postcode: input.postcode,
-  telephone: input.telephone,
-}));
+// Valid input whose numeric region text fails with a server error after Commerce saves it.
+export function savesWithError(input) {
+  const address = mutationAddress(input);
+  const country = countryOf(address.country_code);
+  return Boolean(country && !addressErrors(address).length
+    && resolveRegion(country, address).serverError);
+}
 
 const FIELDS = ['firstname', 'lastname', 'street', 'city', 'company', 'postcode', 'telephone'];
 
@@ -253,8 +267,7 @@ function storedAddress(address, previous, { region }) {
     ...Object.fromEntries(FIELDS.map((field) => [field, previous?.[field] ?? null])),
     ...Object.fromEntries(FIELDS.filter((field) => address[field] !== undefined)
       .map((field) => [field, stored(address[field])])),
-    // Commerce stores the street as its lines joined by newlines and trimmed.
-    ...(address.street && { street: phpTrim(address.street.join('\n')).split('\n') }),
+    ...(address.street && { street: streetLines(address.street) }),
     country_code: country.code,
     region: { ...region, code: stored(region.code), label: stored(region.label) },
   };
