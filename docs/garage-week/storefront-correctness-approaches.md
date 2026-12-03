@@ -153,8 +153,9 @@ npm run test:bombadil:checks   # policy tests and controlled browser fixtures, n
 
 **Keyboard mode (`--keyboard`).** Real Enter, Tab and Escape keys on the
 checkout Sign in dialog and the cart Edit dialog. A run must complete a full
-cycle, and fixtures with deliberately broken focus handling must fail. Each
-dialog must:
+cycle. Controlled fixtures (a checkout-style Sign in trigger at 1280, 768 and
+390 px) check that broken focus handling fails; the cart Edit dialog has no
+fixture. Each dialog must:
 - open within 15 s;
 - keep focus inside while open;
 - close on Escape within 2 s;
@@ -162,8 +163,11 @@ dialog must:
 
 **Swarm mode (`--swarm`).** Each fresh browser run gets one action profile:
 `fields`, `country-methods` or `navigation`. Swarm testing deliberately narrows
-the action mix per run so that deep states are reached more often. Reports
-count UI and server transitions per profile.
+the action mix per run so that deep states are reached more often. `--swarm`
+requires `--fuzz`; `--swarm-profile` pins one profile (default `random`), and
+`swarmProfileStaysFixed` checks that a run keeps it. Reports count UI and
+server transitions per profile, and a random campaign that misses a profile is
+incomplete.
 
 ```sh
 npm run test:bombadil -- --scope checkout --allow-cart --keyboard
@@ -210,7 +214,10 @@ drop-in code, and model-vs-sandbox tests (`cart-model`, `checkout-model`,
 **Meta-oracles.**
 - `knownGap()` passes only while the expected assertion fails, so a fix or a
   changed failure is noticed.
-- `detects()` seeds a stale-publish bug to prove the property is sensitive.
+- `detects()` sensitivity tests seed a bug into the bundle in memory and check
+  that the property catches it: a stale publish (cart), a stale queue response
+  (addresses), a skipped merge (sign-in), and an ignored `cart/updated`
+  (checkout page).
 - A weekly `dropin-canary` workflow runs the suite against `@latest` drop-ins.
 
 **Run.**
@@ -541,7 +548,15 @@ re-read.
   - `ralph/README.md`
 - Bombadil live results come from local runs on 2026-12-01..03 (artifacts in
   the gitignored `.bombadil/`).
-- Test counts and runtimes are as reported by each branch. This report did not
-  re-run every suite.
+- Each PR's README was checked against its branch code on 2026-12-03 and
+  corrected where needed. Offline suites re-run on that date:
+  - `npm run test:hegel`: 58 tests, 33 passed, 25 skipped (sandbox), 0 failed,
+    28.5 s;
+  - `formal/payment` `npm test`: all Lean proofs built, axiom audit printed,
+    21/21 Node tests passed;
+  - `node --test test/bombadil/swarm.test.mjs`: 2/2 passed.
+
+  Other counts and runtimes are as reported by each branch; live-sandbox
+  campaigns were not re-run.
 - Severity labels are not assigned. Most findings are drop-in contract gaps
   observed on a sandbox, not production incidents.
