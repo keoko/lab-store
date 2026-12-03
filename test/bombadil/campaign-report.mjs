@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { orderCheckoutProblems } from './checkout-fuzz-policy.mjs';
 import { feedbackViolationErrors } from './checkout-feedback-policy.mjs';
+import { observedCheckoutValues } from './swarm-policy.mjs';
 
 const binary = fileURLToPath(new URL('../../node_modules/.bin/bombadil', import.meta.url));
 const mutationNames = new Set([
@@ -32,6 +33,13 @@ export function createRunReport(trace) {
     actionKinds: new Set(),
     paths: new Set(),
     violations: new Map(),
+    profile: 'mixed',
+    uiTransitions: 0,
+    serverTransitions: 0,
+    previousUi: null,
+    previousServer: null,
+    previousPage: null,
+    pageTimes: new Map(),
   };
 }
 
@@ -50,6 +58,35 @@ export function recordTraceState(report, row) {
   report.paths.add(path);
   if (path === '/checkout') report.checkoutReached = true;
   const { action } = metadata;
+  const snapshots = new Map(metadata.snapshots.map(({ name, value }) => [name, value]));
+  const swarm = snapshots.get('swarmState');
+  if (swarm) report.profile = swarm.profile || 'unselected';
+  const backend = snapshots.get('backend');
+  if (backend) {
+    if (Number.isFinite(backend.now)) {
+      const times = report.pageTimes.get(backend.page) || { first: backend.now, last: backend.now };
+      times.last = backend.now;
+      report.pageTimes.set(backend.page, times);
+    }
+    const ui = observedCheckoutValues(snapshots.get('campaignState'));
+    const server = JSON.stringify({
+      cart: backend.cart,
+      addresses: backend.addresses
+        ? { billing: backend.addresses.billing, shipping: backend.addresses.shipping } : null,
+    });
+    const prepared = snapshots.get('checkoutState')?.prepared;
+    if (prepared && path === '/checkout' && backend.page === report.previousPage) {
+      if (ui !== null && report.previousUi !== null && ui !== report.previousUi) {
+        report.uiTransitions += 1;
+      }
+      if (report.previousServer !== null && server !== report.previousServer) {
+        report.serverTransitions += 1;
+      }
+    }
+    report.previousUi = prepared ? ui : null;
+    report.previousServer = prepared ? server : null;
+    report.previousPage = backend.page;
+  }
   if (action) {
     report.actions += 1;
     const name = action.Custom?.name || (typeof action === 'string' ? action : Object.keys(action)[0]);
@@ -100,7 +137,6 @@ export function recordTraceState(report, row) {
       });
     });
   metadata.violations.forEach((violation) => {
-    const backend = metadata.snapshots.find((snapshot) => snapshot.name === 'backend')?.value;
     const feedbackErrors = feedbackViolationErrors(violation.violation);
     const checkoutProblems = (backend?.blockedOrders || []).flatMap((order) => (
       orderCheckoutProblems(order).map((problem) => `${order.kind || 'order'}: ${problem}`)
@@ -140,7 +176,34 @@ export function recordTraceState(report, row) {
 export function combineRunReports(reports, inspectionErrors = []) {
   const rejectedMethodChecks = reports
     .reduce((sum, report) => sum + report.rejectedMethodChecks.size, 0);
+  const activity = (group) => {
+    const seconds = group.reduce((sum, report) => sum + [...report.pageTimes.values()]
+      .reduce((total, { first, last }) => total + Math.max(0, last - first) / 1000, 0), 0);
+    const uiTransitions = group.reduce((sum, report) => sum + report.uiTransitions, 0);
+    const serverTransitions = group.reduce((sum, report) => sum + report.serverTransitions, 0);
+    const violations = new Set(group.flatMap((report) => [...report.violations.keys()])).size;
+    return {
+      observedSeconds: Math.round(seconds * 100) / 100,
+      uiTransitions,
+      serverTransitions,
+      uiTransitionsPerMinute: seconds ? (uiTransitions * 60) / seconds : null,
+      serverTransitionsPerMinute: seconds ? (serverTransitions * 60) / seconds : null,
+      distinctViolations: violations,
+      violationsPerMinute: seconds ? (violations * 60) / seconds : null,
+    };
+  };
   return {
+    ...activity(reports),
+    profiles: Object.fromEntries([...new Set(reports.map((report) => report.profile))]
+      .map((profile) => {
+        const group = reports.filter((report) => report.profile === profile);
+        return [profile, {
+          runs: group.length,
+          exploredRuns: group.filter((report) => report.mutations > 0).length,
+          changedRuns: group.filter((report) => report.uiTransitions > 0).length,
+          ...activity(group),
+        }];
+      })),
     runs: reports.length,
     states: reports.reduce((sum, report) => sum + report.states, 0),
     actions: reports.reduce((sum, report) => sum + report.actions, 0),
@@ -180,6 +243,8 @@ export function combineRunReports(reports, inspectionErrors = []) {
       actionKinds: [...report.actionKinds],
       paths: [...report.paths],
       freshBrowser: report.freshBrowser,
+      profile: report.profile,
+      ...activity([report]),
     })),
   };
 }

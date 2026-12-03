@@ -22,6 +22,10 @@ import { feedbackContext } from './checkout-feedback-policy.mjs';
 import {
   addressThenShippingMethod, methodReadbackState, pendingMethodRejections, verifyRejectedMethod,
 } from './checkout-method-actions.mjs';
+import { swarmState } from './swarm-actions.mjs';
+import { swarmAllows } from './swarm-policy.mjs';
+
+export { chooseSwarm } from './swarm-actions.mjs';
 
 export {
   noUncaughtExceptions,
@@ -102,10 +106,16 @@ const campaignState = extract(({ document, window }) => {
     path: window.location.pathname,
     fields: checkoutFieldIds.filter((id) => visible(document.getElementById(id))),
     addressControls: captureAddressControls(document),
-    fieldValues: Object.fromEntries(Object.keys(checkoutRaceValues)
+    fieldValues: Object.fromEntries([...checkoutFieldIds, 'shipping_region', 'billing_region']
+      .filter((id) => visible(document.getElementById(id)))
       .map((id) => [id, document.getElementById(id)?.value ?? null])),
     toggles: toggleSelectors.filter((selector) => visible(document.querySelector(selector)?.closest('label')
       || document.querySelector(selector))),
+    toggleValues: Object.fromEntries(toggleSelectors.filter((selector) => (
+      visible(document.querySelector(selector)?.closest('label') || document.querySelector(selector))
+    )).map((selector) => [
+      selector, document.querySelector(selector)?.checked ?? null,
+    ])),
     regions: ['shipping_region', 'billing_region'].flatMap((id) => {
       const element = document.getElementById(id);
       return visible(element) && element.options
@@ -288,8 +298,10 @@ const exploring = () => checkoutState.current.prepared && !checkoutState.current
   && !rejectedMethodChecks.current.running && !rejectedMethodChecks.current.pending.length;
 
 export const campaignBootstrap = checkoutExploration.when(() => !checkoutState.current.prepared
+  && Boolean(swarmState.current.profile)
   && !rejectedMethodChecks.current.running && !rejectedMethodChecks.current.pending.length);
 
+const enabled = (group) => () => exploring() && swarmAllows(swarmState.current.profile, group);
 export const checkoutMutations = weighted([
   [3, actions(() => {
     if (campaignState.current.path !== '/checkout'
@@ -297,15 +309,15 @@ export const checkoutMutations = weighted([
     if (!backend.current.countryRules) return [readCountryRules()];
     return campaignState.current.addressControls.flatMap(({ kind, country, countries }) => countries
       .filter((value) => value !== country).map((value) => chooseCountry(kind, value)));
-  }).when(exploring)],
+  }).when(enabled('country'))],
   [12, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
-    .map((value) => edit(id, value)))).when(exploring)],
+    .map((value) => edit(id, value)))).when(enabled('field'))],
   [4, actions(() => campaignState.current.fields.flatMap((id) => fieldValues(id)
-    .map((value) => hold(id, value)))).when(exploring)],
+    .map((value) => hold(id, value)))).when(enabled('hold'))],
   [3, actions(() => campaignState.current.toggles
-    .map((selector) => toggle(selector))).when(exploring)],
+    .map((selector) => toggle(selector))).when(enabled('toggle'))],
   [3, actions(() => campaignState.current.methods
-    .map(({ name, value }) => method(name, value))).when(exploring)],
+    .map(({ name, value }) => method(name, value))).when(enabled('method'))],
   [8, actions(() => {
     const {
       path, fields, fieldValues: values, methods,
@@ -317,11 +329,11 @@ export const checkoutMutations = weighted([
           name === 'shipping-method' && !checked
         )).flatMap(({ value: choice }) => emailRaceDelays
           .map((delay) => addressThenShippingMethod(id, value, choice, delay)))));
-  }).when(exploring)],
+  }).when(enabled('addressMethod'))],
   [2, actions(() => campaignState.current.regions
-    .map(({ id, value }) => region(id, value))).when(exploring)],
-  [2, actions(() => (campaignState.current.path === '/checkout' ? [restore()] : [])).when(exploring)],
-  [1, actions(() => ['/cart', '/checkout'].map((path) => navigate(path))).when(exploring)],
+    .map(({ id, value }) => region(id, value))).when(enabled('region'))],
+  [2, actions(() => (campaignState.current.path === '/checkout' ? [restore()] : [])).when(enabled('restore'))],
+  [1, actions(() => ['/cart', '/checkout'].map((path) => navigate(path))).when(enabled('navigate'))],
   [4, actions(() => {
     const {
       path, emailVisible, placeOrderReady, paymentMethod,
@@ -331,7 +343,7 @@ export const checkoutMutations = weighted([
       ? emailRaceValues.flatMap((value) => emailRaceDelays
         .map((delay) => emailThenPlaceOrder(value, delay)))
       : [];
-  }).when(exploring)],
+  }).when(enabled('emailOrder'))],
   [15, actions(() => {
     const {
       path, fields, fieldValues: currentValues, methods, placeOrderReady, paymentMethod,
@@ -347,12 +359,17 @@ export const checkoutMutations = weighted([
       .flatMap(({ name, value }) => emailRaceDelays
         .map((delay) => checkoutThenPlaceOrder('method', name, value, delay)));
     return [...addresses, ...choices];
-  }).when(exploring)],
+  }).when(enabled('checkoutOrder'))],
   [5, actions(() => [pause()])],
 ]);
 
 export const campaignNeverPlacesOrders = always(() => !checkoutState.current.attempted
   && checkoutState.current.orderCount === 0 && !campaignState.current.observedOrder);
+
+export const swarmProfileStaysFixed = always(() => {
+  const { profile } = swarmState.current;
+  return !profile || always(() => swarmState.current.profile === profile);
+});
 
 export const campaignStaysInScope = always(() => (
   ['/cart', '/checkout'].includes(campaignState.current.path)

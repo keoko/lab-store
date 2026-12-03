@@ -40,6 +40,49 @@ Console-error filtering, readiness, cart-cache and badge properties still apply.
 The original multi-page pilot remains available with the default
 `--scope storefront`.
 
+## Keyboard-only modal contracts
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --keyboard
+npm run test:bombadil -- --scope cart --allow-cart --keyboard
+npm run test:bombadil -- --scope checkout --allow-cart --keyboard --width 390 --height 844
+```
+
+Checkout mode seeds and prepares synthetic guest checkout, then exercises the
+Sign in dialog without entering credentials or submitting it. Cart mode starts
+with an empty guest cart and adds the configurable `BOMBADIL-TEE` in Red/S,
+using option UIDs read from Catalog Service, so the real cart Edit button exists.
+It verifies the effective runtime core endpoint before adding the item.
+The cart must support configurable-item editing (enabled in the current content).
+
+Setup uses APIs and scripted field filling; it focuses the dialog trigger once.
+Dialog activation, forward traversal and dismissal then use Bombadil's real
+Enter, Tab and Escape key actions, never synthetic keyboard events or `.click()`.
+After at least a full forward tab cycle, extra Tabs or Escape are chosen randomly.
+The probe monitors focus between snapshots and checks:
+
+- Keyboard activation opens the dialog within 15 seconds.
+- Focus does not escape to background page controls or remain on hidden/inert
+  content. Chromium's native tab boundary at browser chrome/body is not a
+  background-control escape.
+- Escape dismisses the dialog within two seconds.
+- Focus returns to the still-visible trigger within one second and remains there
+  for the closing observation window.
+
+`keyboard.json` records traversal, dismissal, restoration and any failures.
+The runner requires a complete cycle, at least three Tab presses and two distinct
+dialog focus targets: a short run or missing dialog cannot pass silently.
+`keyboardScenarioCompletes` also gives the complete scenario a two-minute bound.
+The probe completes one open/traverse/dismiss cycle per run; repeated re-opening,
+typing into dialogs and Shift+Tab are not covered. Bombadil 0.8.0's `PressKey`
+does not expose modifier chords.
+
+Both modes reject fuzzing, order flags, customer modes and other scenarios.
+No sign-in or product-update submission is generated, and the shared fetch guard
+blocks order requests. Guest carts remain on the sandbox. Browser fixtures use
+the actual shared modal implementation at desktop, tablet and mobile widths;
+deliberately broken focus containment, Escape and restoration must fail.
+
 ## Product page add-to-cart integrity
 
 ```sh
@@ -213,6 +256,97 @@ A final run may be cut short by the campaign deadline.
 Inspect an individual trace with the printed command; reproduce it with
 `browser test` and the same specification, viewport and `--allow-url` boundaries,
 not `browser fuzz`.
+
+### Swarm-style action subsets
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --swarm
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --swarm --swarm-profile fields
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --swarm --swarm-profile country-methods
+npm run test:bombadil -- --scope checkout --allow-cart --fuzz --swarm --swarm-profile navigation
+```
+
+`--swarm` lets Bombadil choose one profile per fresh browser run. The choice is a
+named action in the trace and remains in sessionStorage across cart/checkout
+navigation. `--swarm-profile` pins it for comparisons or diagnosis:
+
+| Profile | Exploration after the unchanged valid checkout setup |
+|---|---|
+| `fields` | Field edits, edit-and-hold, region changes and valid-field repair |
+| `country-methods` | Country/region and method selection, address-then-shipping-method races and repair |
+| `navigation` | Same-as-shipping/terms/address-book toggles, cart/checkout navigation and repair |
+
+Waits, safety properties and independent rejected-method readbacks remain active
+in every profile. None generates Place order clicks, even blocked ones.
+Without `--swarm`, the original mixed generator (including its blocked-order race
+probes and weights) is unchanged.
+
+`summary.json` groups runs by profile and adds observed UI transitions, observed
+server-state transitions, distinct property/message violations and per-minute
+rates. UI transitions compare visible fields, toggles, selected methods and
+countries after preparation, within the same page. Server transitions compare
+the cart/address data reported by responses, not independent reads and not proof
+that a particular generated action persisted. Repeated snapshots or attempted
+no-op edits do not count as changes. Rates use captured page-time intervals,
+excluding unobserved navigation gaps; zero observed time gives a null rate.
+Violations are deduplicated by property and message within each aggregate.
+
+A pinned campaign requires an observed UI transition in that profile. A random
+campaign requires one in **each** profile; missing profiles are incomplete, not
+passing coverage. Random selection does not guarantee all three in a short
+campaign: increase the time limit or run each pinned profile. All existing
+fresh-browser, route, sandbox and no-order checks still apply.
+
+Initial 45-second live samples exercised all three pinned profiles without order
+attempts. `fields` reported unshown shipping-city/last-name rejections, and
+`country-methods` reported an unshown "Region is required" rejection. `navigation`
+completed without violations. These are bounded observations, not exhaustive
+coverage or fixes for the underlying checkout feedback.
+
+A longer serial comparison used `--time-limit 3m --run-time-limit 60s` for each
+pinned profile (nine fresh runs, 314 attempted mutations, zero order attempts or
+observed orders):
+
+| Profile | Runs | Attempted mutations | UI / server transitions | Result |
+|---|---:|---:|---:|---|
+| `fields` | 3 | 148 | 139 / 36 | Unshown city rejections; one run also violated `placeOrderReflectsServer` |
+| `country-methods` | 3 | 72 | 49 / 49 | Unshown required-region rejection |
+| `navigation` | 3 | 94 | 10 / 40 | No violations observed |
+
+All runs reached and changed checkout. The order-readiness finding compared an
+enabled Place order button and client-valid visible address with older observed
+server address values after over two seconds of GraphQL inactivity; it did not
+submit an order and is not yet a reduced submission reproducer.
+Local receipts, intentionally not committed: `.bombadil/2026-12-03T18-22-45-823Z-21448/`,
+`.bombadil/2026-12-03T18-25-47-833Z-22313/`, and
+`.bombadil/2026-12-03T18-28-49-708Z-23151/`, respectively.
+
+#### Deterministic upstream feedback reproducer
+
+```sh
+node --test --test-name-pattern='upstream address setter' test/bombadil/checkout-fuzz-browser.test.mjs
+```
+
+This loopback-only browser fixture imports the installed checkout drop-in
+(`@dropins/storefront-checkout` 3.5.0), initializes a synthetic cart, mounts its
+real `ServerError` component and invokes its public `setAddressOnCart` helper.
+The fixture responds to the resulting shipping mutation with each live-observed
+validation message: `Region is required.`, `Invalid City.`, and
+`"lastname" is required. Enter and try again.` No Commerce request or order is sent.
+
+Expected behavior: rejected saves surface an actionable message, or expose a
+rejection callback/promise so the integration can display one. Observed behavior:
+the helper returns `undefined`, the request is rejected, and neither the shipping
+form nor `ServerError` gains feedback. Both feedback properties fail after four
+seconds. **The reproducer test passes by asserting this known failure**, not by
+claiming the checkout UX is fixed. Update it when the upstream contract changes.
+
+The fixture reduces the error-handling boundary, not the original country-change
+sequence or the backend's address-validation rules: the rejection responses are
+controlled, and the supplied address is deliberately otherwise ordinary. The
+live trace remains necessary to investigate why a particular edit was rejected.
+No drop-in files are patched and no replacement of the vendor's debounce or
+pending-request bookkeeping is introduced.
 
 **Every backend error must be shown to the shopper.** A `fetch` probe records each
 GraphQL response with an `errors[]` body, each non-2xx GraphQL response and each

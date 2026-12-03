@@ -10,11 +10,53 @@ import {
   combineRunReports, createRunReport, recordTraceState, summarizeCampaign,
 } from './campaign-report.mjs';
 import { checkoutFieldIds, serverAddressBook } from './checkout-fuzz-policy.mjs';
+import { swarmProfiles } from './swarm-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
 const binary = fileURLToPath(new URL('node_modules/.bin/bombadil', root));
 const specification = fileURLToPath(new URL('checkout-fuzz-specification.mjs', import.meta.url));
 const phoneRejection = 'The shipping address contains invalid data: Invalid Phone Number.';
+
+test('swarm generators keep each chosen profile across navigation and exclude unrelated actions', {
+  timeout: 90000,
+}, async (context) => {
+  const allowed = {
+    fields: ['fuzzCheckoutField', 'fuzzCheckoutFieldAndHold', 'fuzzCheckoutRegion', 'restoreCheckoutFields'],
+    'country-methods': ['fuzzCheckoutCountry', 'fuzzCheckoutMethod', 'fuzzAddressThenShippingMethod',
+      'fuzzCheckoutRegion', 'restoreCheckoutFields', 'readCheckoutCountryRules'],
+    navigation: ['fuzzCheckoutToggle', 'fuzzCheckoutNavigate', 'restoreCheckoutFields'],
+  };
+  const profiles = Object.keys(allowed);
+  for (let index = 0; index < profiles.length; index += 1) {
+    const profile = profiles[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      path: `/checkout?bombadil-swarm=${profile}`,
+      timeLimit: '8s',
+      graphql: { data: {} },
+      properties: ['campaignNeverPlacesOrders', 'swarmProfileStaysFixed'],
+      markup: `<input id="customer-email" value="test@example.invalid">
+        <input id="shipping_city" value="Austin">
+        <label><input type="checkbox" class="checkout-bill-to-shipping-address__checkbox"
+          name="checkout-bill-to-shipping-address__checkbox" checked>Same billing</label>
+        <select id="shipping_region"><option value="TX,57">Texas</option>
+          <option value="CA,12">California</option></select>
+        <label><input type="radio" name="payment-method" value="checkmo" checked>Check</label>
+        <label><input type="radio" name="payment-method" value="banktransfer">Bank</label>
+        <label><input type="radio" name="shipping-method" value="free" checked>Free</label>
+        <label><input type="radio" name="shipping-method" value="flat">Flat</label>`,
+      pageScript: 'sessionStorage.setItem(\'bombadil-checkout-prepared\', Date.now());',
+      actionSource: `export { chooseSwarm, checkoutMutations } from ${JSON.stringify(specification)};`,
+    });
+    const generated = result.actionNames.filter((name) => name !== 'chooseCheckoutSwarm'
+      && name !== 'waitForCheckoutFuzz');
+    assert.ok(generated.length > 0, `${profile}: ${result.output}`);
+    assert.ok(generated.every((name) => allowed[profile].includes(name)), generated.join(', '));
+    assert.equal(result.report.perRun[0].profile, profile);
+    assert.deepEqual(result.violations, [], result.output);
+    assert.ok(result.received.every((body) => !/placeOrder/i.test(body)));
+  }
+});
 
 test('sign-out cart property detects a failed merge but permits a matching merge', async (context) => {
   const specificationPath = fileURLToPath(new URL('checkout-signout-specification.mjs', import.meta.url));
@@ -748,6 +790,101 @@ const countryResponse = {
     storeConfig: { countries_with_required_region: 'US,CA', optional_zip_countries: 'HK' },
   },
 };
+
+test('upstream address setter reproduces silent server validation rejections', {
+  timeout: 90000,
+}, async (context) => {
+  const messages = ['Region is required.', 'Invalid City.', '"lastname" is required. Enter and try again.'];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    // eslint-disable-next-line no-await-in-loop
+    const result = await runProbeFixture(context, {
+      path: '/checkout',
+      timeLimit: '9s',
+      properties: ['addressErrorsAreShown', 'backendErrorsAreShown'],
+      requestBody: 'query FixtureReady { x }',
+      graphql: (source) => {
+        if (/mutation setShippingAddress/.test(source)) {
+          return { errors: [{ message }] };
+        }
+        return {
+          data: {
+            storeConfig: {},
+            cart: {
+              id: 'fixture-cart',
+              items: [],
+              total_quantity: 0,
+              billing_address: null,
+              shipping_addresses: [],
+              available_payment_methods: [],
+              selected_payment_method: null,
+              prices: { grand_total: { value: 0, currency: 'USD' } },
+            },
+          },
+        };
+      },
+      markup: '<div class="checkout__shipping-form"></div><div class="checkout__server-error"></div>',
+      pageScript: `
+        import { initializeCheckout, setEndpoint }
+          from '/scripts/__dropins__/storefront-checkout/api.js';
+        import { setAddressOnCart }
+          from '/scripts/__dropins__/storefront-checkout/lib/utils.js';
+        import { render } from '/scripts/__dropins__/storefront-checkout/render.js';
+        import ServerError from '/scripts/__dropins__/storefront-checkout/containers/ServerError.js';
+        window.fixtureConsoleErrors = [];
+        const logError = console.error;
+        console.error = (...args) => {
+          window.fixtureConsoleErrors.push(args.map(String).join(' '));
+          logError(...args);
+        };
+        setEndpoint(location.origin + '/graphql');
+        await render.render(ServerError, {})(document.querySelector('.checkout__server-error'));
+        await initializeCheckout({ id: 'fixture-cart' });
+        window.fixtureReady = true;
+        const save = setAddressOnCart({ type: 'shipping', debounceMs: 50 });
+        window.fixtureSave = () => {
+          window.fixtureReturn = typeof save({
+            isDataValid: true,
+            data: {
+              firstName: 'Bombadil', lastName: 'Test', street: ['100 Test Street'],
+              city: 'Austin', postcode: '78758', telephone: '2025550100',
+              countryCode: 'US', region: { regionCode: 'TX', regionId: 57, region: 'Texas' },
+            },
+          });
+        };
+      `,
+      actionSource: `
+        const progress = fixtureExtract(({ document, window }) => ({
+          ready: window.fixtureReady,
+          saved: window.fixtureSaved,
+          returned: window.fixtureReturn,
+          errors: window.fixtureErrors,
+          consoleErrors: window.fixtureConsoleErrors,
+          feedback: document.querySelector('.checkout__server-error')?.textContent,
+        }));
+        const save = registerCustomAction('reproduceAddressRejection', async (_document, window) => {
+          window.fixtureSaved = true;
+          window.fixtureSave();
+        });
+        export const tick = actions(() => progress.current.ready && !progress.current.saved
+          ? [save()] : [pause()]);
+      `,
+    });
+    const saves = result.received.filter((source) => /mutation setShippingAddress/.test(source));
+    assert.equal(saves.length, 1, `${message}: ${result.output}\n${JSON.stringify(result.progress.at(-1))}`);
+    assert.deepEqual([...result.violations].sort(), ['addressErrorsAreShown', 'backendErrorsAreShown']);
+    const rejected = result.backend.at(-1).errors.find((error) => error.messages.includes(message));
+    assert.ok(rejected, JSON.stringify(result.backend.at(-1)));
+    assert.equal(rejected.shown, false);
+    assert.equal(rejected.addressShown, false);
+    assert.equal(result.progress.at(-1).returned, 'undefined');
+    assert.equal(result.progress.at(-1).feedback, '');
+    assert.deepEqual(result.progress.at(-1).errors, []);
+    assert.equal(result.progress.at(-1).consoleErrors.length, 1);
+    assert.ok(result.progress.at(-1).consoleErrors[0].includes(message));
+    assert.ok(result.received.every((source) => !/placeOrder/i.test(source)));
+  }
+});
 
 test('address country switches update the real shipping and billing form controls', async (context) => {
   const actionsModule = fileURLToPath(new URL('checkout-address-actions.mjs', import.meta.url));
@@ -1812,7 +1949,7 @@ test('error UI already visible before the backend error does not count as feedba
   assert.deepEqual(result.violations, ['backendErrorsAreShown']);
 });
 
-test('real fuzz campaign mutates checkout in isolated browser profiles without submitting forms', {
+[false, true].forEach((swarm) => test(`real ${swarm ? 'swarm ' : ''}fuzz campaign mutates checkout in isolated browser profiles without submitting forms`, {
   timeout: 45000,
 }, async (context) => {
   const parent = new URL('.bombadil/', root);
@@ -1825,7 +1962,7 @@ test('real fuzz campaign mutates checkout in isolated browser profiles without s
   const server = createServer((request, response) => {
     if (request.method !== 'GET') submissions += 1;
     if (request.url === '/graphql' || request.url.includes('/scripts/')) backendRequests += 1;
-    const checkout = request.url === '/checkout';
+    const checkout = new URL(request.url, 'http://localhost').pathname === '/checkout';
     const fields = checkoutFieldIds.map((id) => `<input id="${id}" value="Test">`).join('');
     response.setHeader('Content-Type', 'text/html');
     response.end(`<html><head><title>Fixture</title></head><body>
@@ -1857,7 +1994,8 @@ test('real fuzz campaign mutates checkout in isolated browser profiles without s
     '--time-limit-fuzz', '12s', '--time-limit-run', '5s',
     '--output-path', `${directory}/trace.bin`,
     '--allow-url', `${origin}/cart`, '--allow-url', `${origin}/checkout`,
-    `${origin}/checkout`, specification,
+    '--allow-url', `${origin}/checkout?*`,
+    `${origin}/checkout${swarm ? '?bombadil-swarm=random' : ''}`, specification,
   ];
   const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   context.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
@@ -1871,7 +2009,9 @@ test('real fuzz campaign mutates checkout in isolated browser profiles without s
   assert.equal(code, 0, output);
   const summary = await summarizeCampaign(pathToFileURL(`${directory}/`));
   assert.ok(summary.runs >= 2, 'The fixture must exercise multiple native runs.');
-  assert.ok(summary.uniqueInputs > 1, 'Real traces must contain distinct field/value pairs.');
+  if (!swarm) {
+    assert.ok(summary.uniqueInputs > 1, 'Real traces must contain distinct field/value pairs.');
+  }
   assert.ok(summary.exploredRuns > 0);
   assert.equal(summary.inspectionErrors.length, 0);
   assert.equal(summary.violations.length, 0);
@@ -1880,4 +2020,15 @@ test('real fuzz campaign mutates checkout in isolated browser profiles without s
   assert.deepEqual(summary.forbiddenPaths, []);
   assert.equal(submissions, 0);
   assert.equal(backendRequests, 0);
-});
+  if (swarm) {
+    assert.ok(
+      Object.values(summary.profiles).some((profile) => profile.uiTransitions > 0),
+      'Swarm traces must contain actual UI changes, including toggle-only profiles.',
+    );
+    const explored = summary.perRun.filter((run) => run.mutations > 0);
+    assert.ok(explored.length > 0);
+    assert.ok(explored.every((run) => Object.hasOwn(swarmProfiles, run.profile)));
+    assert.ok(explored.every((run) => run.actionKinds.includes('chooseCheckoutSwarm')));
+    assert.ok(explored.every((run) => !run.actionKinds.some((name) => /ThenPlaceOrder/.test(name))));
+  }
+}));

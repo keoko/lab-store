@@ -9,6 +9,8 @@ import { summarizeCampaign } from './campaign-report.mjs';
 import { signInRunProblems } from './checkout-signin-policy.mjs';
 import { paymentRunProblems } from './checkout-payment-policy.mjs';
 import { couponRunProblems } from './checkout-coupon-policy.mjs';
+import { keyboardRunProblems } from './keyboard-policy.mjs';
+import { missingSwarmProfiles } from './swarm-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
 
@@ -90,11 +92,23 @@ async function run() {
       + `${summary.addressMethodRaces} shipping-method clicks after address edits.`);
     console.info(`Checkout race requests: ${race.address} after address edits, ${race.method} after method edits; `
       + `${race.addressKnown} had a full server address and ${race.methodKnown} a server method.`);
-    if (!race.address || !race.method) {
+    if (!options.swarm && (!race.address || !race.method)) {
       console.info('Checkout race coverage incomplete for '
         + `${[!race.address && 'address', !race.method && 'method'].filter(Boolean).join(' and ')} edits.`);
     }
     console.info(`Report: ${fileURLToPath(new URL('summary.json', directory))}`);
+    if (options.swarm) {
+      Object.entries(summary.profiles).forEach(([profile, activity]) => {
+        console.info(`Swarm ${profile}: ${activity.runs} runs; ${activity.uiTransitions} UI `
+          + `and ${activity.serverTransitions} server-state transitions; `
+          + `${activity.distinctViolations} distinct violations across runs.`);
+      });
+      const missing = missingSwarmProfiles(summary.profiles, options.swarmProfile);
+      if (missing.length) {
+        console.error(`Swarm coverage incomplete: no observed UI transitions in ${missing.join(', ')}.`);
+        process.exitCode = code || 1;
+      }
+    }
     if (!summary.exploredRuns || summary.inspectionErrors.length
       || summary.orderAttempts || summary.ordersObserved || summary.forbiddenPaths.length
       || summary.freshBrowserRuns !== summary.runs) {
@@ -119,6 +133,17 @@ async function run() {
       .filter((snapshot) => snapshot.name === snapshotName);
     return snapshots.at(-1)?.value;
   };
+  if (options.keyboard) {
+    const report = await lastSnapshot('keyboardReport') || {};
+    await writeFile(new URL('keyboard.json', directory), `${JSON.stringify(report, null, 2)}\n`);
+    const problems = keyboardRunProblems(report);
+    console.info(`Keyboard dialogs: ${report.cycles || 0} completed cycles, `
+      + `${report.tabs || 0} Tab presses; see keyboard.json.`);
+    if (problems.length) {
+      console.error(`Keyboard coverage failed or incomplete: ${problems.join('; ')}`);
+      process.exitCode = code || (report.failures?.length ? 2 : 1);
+    }
+  }
   if (options.scope === 'pdp') {
     const checks = await lastSnapshot('pdpCartChecks') || {};
     await writeFile(new URL('pdp-cart.json', directory), `${JSON.stringify(checks, null, 2)}\n`);

@@ -1,4 +1,5 @@
 import { pdpProduct } from './pdp-cart-policy.mjs';
+import { swarmProfiles } from './swarm-policy.mjs';
 
 export const productPaths = [
   '/products/youth-tee/ADB150',
@@ -63,6 +64,9 @@ export function parseOptions(args) {
     faults: false,
     paymentTransitions: false,
     couponCode: '',
+    keyboard: false,
+    swarm: false,
+    swarmProfile: 'random',
     runTimeLimit: '45s',
     customer: 'guest',
     sku: 'ADB150',
@@ -81,6 +85,10 @@ export function parseOptions(args) {
       options.faults = true;
     } else if (arg === '--payment-transitions') {
       options.paymentTransitions = true;
+    } else if (arg === '--keyboard') {
+      options.keyboard = true;
+    } else if (arg === '--swarm') {
+      options.swarm = true;
     } else {
       const names = {
         '--url': 'url',
@@ -92,6 +100,7 @@ export function parseOptions(args) {
         '--customer': 'customer',
         '--sku': 'sku',
         '--coupon-code': 'couponCode',
+        '--swarm-profile': 'swarmProfile',
       };
       const name = names[arg];
       if (!name || !args[index + 1] || args[index + 1].startsWith('--')) {
@@ -122,6 +131,17 @@ export function parseOptions(args) {
   if (options.fuzz && (options.scope !== 'checkout' || !options.allowCart
     || options.allowOrder || options.verifyOrderData)) {
     throw new Error('Fuzz campaigns require --scope checkout --allow-cart and forbid order placement.');
+  }
+  if ((options.swarm || args.includes('--swarm-profile'))
+    && (!options.swarm || !options.fuzz
+      || !['random', ...Object.keys(swarmProfiles)].includes(options.swarmProfile))) {
+    throw new Error('--swarm requires --fuzz; --swarm-profile must be random, fields, country-methods or navigation.');
+  }
+  if (options.keyboard && (!['cart', 'checkout'].includes(options.scope) || !options.allowCart
+    || options.fuzz || options.allowOrder || options.verifyOrderData
+    || options.customer !== 'guest' || options.sku !== 'ADB150'
+    || options.couponCode || options.paymentTransitions || options.faults)) {
+    throw new Error('--keyboard requires cart or checkout scope, --allow-cart, default guest/SKU and no other scenario or order flags.');
   }
   if (!['guest', 'new', 'signout', 'signin'].includes(options.customer)) {
     throw new Error('--customer must be guest, new, signout or signin.');
