@@ -23,6 +23,10 @@ npm run test:bombadil -- --url 'http://localhost:3000/search?filter=color%3A100%
 npm run test:bombadil:checks
 ```
 
+Time limits are positive `<n>s` or `<n>m` values; viewport dimensions must be
+100–9999 pixels. `--url` must be a local `localhost`/`127.0.0.1` URL on a path
+allowed by the selected scope.
+
 ## Cart-only exploration
 
 ```sh
@@ -109,6 +113,8 @@ taken just before and after it, not against the drop-in's cache:
 - `cartCacheMatchesBackendAfterAdd`: within 5 seconds of each check, the cart
   drop-in cache (`DROPIN__CART__CART__DATA`, which drives the badge and mini cart)
   holds the same variant SKUs, quantities and total as the fresh backend read.
+- `staysOnProductPage` and `productPageBecomesUsable` (ready within 15 seconds)
+  bound the run to the test product.
 
 The check runs in the page under a sessionStorage lock, and only a wait action is
 offered until it finishes. The sandbox caps a guest cart at 3 items; later adds
@@ -124,7 +130,7 @@ verified.
 npm run test:bombadil -- --scope pdp --allow-cart --faults --time-limit 3m
 ```
 
-`--faults` adds `?bombadil-faults=1` to the start URL (variant links and reloads
+`--faults` (only with `--scope pdp`) adds `?bombadil-faults=1` to the start URL (variant links and reloads
 keep it), which also offers Add to Cart clicks with one fault injected into that
 click's `addProductsToCart` request by a one-shot `window.fetch` wrapper:
 
@@ -159,9 +165,11 @@ Failed submissions are not automatically retried. Order confirmation may render
 at `/order-details` without leaving the checkout block. Test orders remain on
 the sandbox; no cancellation or deletion is performed.
 
-Checkout readiness must complete within 20 seconds, and an order attempt must
-reach confirmation or display a server error within 30 seconds. Duplicate order
-events are reported by `atMostOneTestOrder`.
+Checkout runs must start on `/cart`. `staysInCheckoutFlow` limits navigation to
+`/cart`, `/checkout` and `/order-details`. Readiness must complete within 20
+seconds (`checkoutBecomesUsable`), and an order attempt must reach confirmation
+or display a server error within 30 seconds (`orderAttemptCompletes`). Duplicate
+order events are reported by `atMostOneTestOrder`.
 
 ### Persisted-order integrity
 
@@ -196,6 +204,9 @@ sending SIGINT to Bombadil's process group, which still leaves a complete trace.
 A run therefore ends within seconds of verification instead of at the time
 limit.
 
+This mode runs Bombadil with `--exit-on-violation`. `savedOrderMatchesFrontend`
+fails on any difference, `atMostOneIntegrityOrderEvent` on a second order event,
+and `orderReadbackCompletes` unless the readback passes within 90 seconds.
 `integrity.json` records the captured intent, fresh order and differing field
 paths beside the trace. An incomplete scenario or missing readback fails the
 runner even if the bounded Bombadil run otherwise exits successfully. No order
@@ -220,7 +231,8 @@ corpus is finite but sequences are not a fixed script.
 
 Campaigns run serially against the configured sandbox, for five minutes by
 default, with 45-second individual runs. `--time-limit` caps the whole campaign
-(up to 60 minutes); `--run-time-limit` caps each run (15 seconds to five minutes).
+(up to 60 minutes); `--run-time-limit` caps each run (15 seconds to five minutes,
+and no longer than the campaign) and is rejected without `--fuzz`.
 Longer individual runs give debounced updates time to settle; more short runs
 exercise fresh starting states. No fixed number of tests or coverage is promised.
 
@@ -239,8 +251,10 @@ The separate opt-in smoke modes still support one order (guest only).
 Guest carts, throwaway customers and synthetic address changes remain on the sandbox.
 
 Shared console, exception, readiness and cart-consistency checks run throughout;
-additional properties reject negative/nonfinite cart amounts, order attempts,
-order events and leaving the two allowed pages. These are robustness checks,
+additional properties reject negative/nonfinite cart amounts
+(`checkoutAmountsAreValid`), order attempts or order events
+(`campaignNeverPlacesOrders`) and leaving the two allowed pages
+(`campaignStaysInScope`). These are robustness checks,
 not proof that every valid address persisted correctly or that invalid forms
 could not be submitted. Persisted-order integrity is tested separately above.
 
@@ -413,8 +427,8 @@ purchase-order reference number is fuzzed like other fields. Two properties comp
 these selections with the cart the server returns (any cart response counts):
 
 - `selectedMethodsMatchServer`: the checked shipping and payment radios must match
-  the saved `selected_shipping_method` and `selected_payment_method` within five
-  seconds. Inconclusive while the latest method save is rejected, while the
+  the saved `selected_shipping_method` and `selected_payment_method` within ten
+  seconds (see below). Inconclusive while the latest method save is rejected, while the
   server has no selection and no full address has been saved on the page (a new
   cart pre-selects check/money order in the UI, but it can only be saved once an
   address is), and for purchase order without a reference number (the drop-in
@@ -511,7 +525,8 @@ once the customer cart id is known (an earlier add-to-cart tried to create a gue
 cart and was rejected with "Use `Query.customerCart` for logged in customer").
 Accounts accumulate on the sandbox.
 `--sku` (default `ADB150`) chooses the seeded product. Both options require
-`--scope checkout` and reject `--allow-order`.
+`--scope checkout` and reject `--allow-order`. `--customer` also accepts
+`signin` and `signout`: single-run scenarios (below) that reject `--fuzz`.
 
 Saved-address radios (`selectedShippingAddress`, `selectedBillingAddress`, value
 `0` = new address) are clicked like methods, and the forms' "save in address book"
@@ -532,7 +547,7 @@ checkboxes are toggled. Additional properties:
   saves by about a second and sends a snapshot of the last *valid* form, so a toggle
   made while the form is invalid can follow a save that still carries the old value.
 
-`selectedMethodsMatchServer` allows ten seconds because a registered checkout
+`selectedMethodsMatchServer` allows ten seconds in every campaign because a registered checkout
 chains address, billing, shipping and payment saves; the server confirmed a
 pre-selected payment 5.6 s after the address in one live run.
 
@@ -567,7 +582,8 @@ npm run test:bombadil -- --scope checkout --allow-cart --coupon-code 10-OFF --ti
 
 This single-run guest scenario seeds three `ADB150` items and uses the installed
 checkout coupon accordion, input, Apply button and remove button. Supply an
-existing valid sandbox code with `--coupon-code`; the scenario never creates or
+existing valid sandbox code with `--coupon-code` (letters, digits, `_` or `-`, up
+to 50 characters); the scenario never creates or
 modifies promotions. It requires the code to add a monetary discount, removes
 it, then submits a random nonexistent code.
 
@@ -640,7 +656,8 @@ quiet saves and input, discard results overlapped by updates or cart/auth
 identity changes, and have a 15-second deadline. Comparisons allow checkout to
 converge; failures retain a fresh cart and visible selection for diagnosis.
 The scenario never clicks Place order, and the shared fetch guard blocks order
-requests. It rejects fuzzing, customer modes, alternate SKUs and order opt-ins.
+requests. It rejects fuzzing, customer modes, alternate SKUs, `--coupon-code` and
+order opt-ins.
 
 The live sandbox run completed all three stages over 215 states with no
 violations: Bank Transfer stayed selected in the UI and Commerce after switching
@@ -687,7 +704,9 @@ the valid submission, so a checkout reload resumes verification without submitti
 credentials again.
 
 `signin.json` records completed checks and differences beside the trace. Order
-requests are blocked throughout; `--allow-order` and `--fuzz` are forbidden.
+requests are blocked throughout (`campaignNeverPlacesOrders`); `--allow-order` and
+`--fuzz` are forbidden. Unlike the other checkout specifications, this one does not
+export `noConsoleErrors`.
 Only synthetic accounts are used. Their random password remains in browser
 sessionStorage until successful UI sign-in; keep traces and storage local.
 No real-payment, MFA, CAPTCHA-challenge, cross-tab or ambiguous-order retry
@@ -742,14 +761,19 @@ guest item; `signOutLeavesNoCustomerData` still failed (see Observed findings).
 In the default storefront scope, navigation is restricted to local search, cart and two known simple-product
 pages. Action generators explicitly select gallery, facet, pagination and
 mini-cart controls; the opt-in specification adds PDP add-to-cart and cart
-remove/quantity controls. No generic clicks, text input, form submission,
-wishlist, authentication, checkout, order or payment actions are exported.
+remove/quantity controls. The storefront and cart specifications export no generic
+clicks, text input, form submission, wishlist, authentication, checkout, order or
+payment actions; those exist only in the PDP and checkout scopes described above.
 This is an action allowlist, not a network firewall: the site still makes its
 normal backend requests.
 
-The pilot checks uncaught exceptions, unhandled rejections, console errors,
-page readiness within 15 seconds, cached cart item/quantity consistency within
-three seconds, and header badge agreement within five seconds. The badge is only
+The pilot checks uncaught exceptions, unhandled rejections, console errors
+(`noUncaughtExceptions`, `noUnhandledPromiseRejections`, `noConsoleErrors`),
+the allowed pages (`staysWithinPilot`; `staysOnCart` in the cart scope),
+page readiness within 15 seconds (`pageBecomesUsable`), cached cart
+item/quantity consistency within three seconds (`cartCacheIsConsistent`), and
+header badge agreement within five seconds (`cartBadgeEventuallyAgrees`). Other
+scopes reuse the cache and badge checks. The badge is only
 compared while visible (the header hides it on `/checkout`). Measured locally,
 the badge appears 1.4–2.0 s after load, once the cart GraphQL refetch completes;
 under Bombadil instrumentation mismatches of 2.7–3.3 s were observed and then
@@ -757,7 +781,8 @@ settled. Malformed cache
 JSON still fails immediately; optimistic item/quantity updates may settle within
 the three-second window. Search navigation includes percent
 encoding, empty results, filters, sorting and malformed pagination. Cart
-quantities are kept small; totals/tax arithmetic and checkout are not covered.
+quantities are kept small; totals/tax arithmetic and checkout are not covered in
+this scope.
 HTTP-error defaults are deliberately omitted because optional third-party
 resources can fail independently of storefront correctness.
 
@@ -771,7 +796,9 @@ same operation, passes. Billing fixtures check that a checked box with a differe
 billing address fails only `billingFollowsShipping`, while matching addresses or
 an unchecked box pass. Registered fixtures check that a different cart address, a
 changed address book, a dropped save flag, or a shipping form on a virtual cart
-each fail only their property. These fixtures do not
+each fail only their property. Further fixtures cover country-dependent address
+forms, rejected-method readback, order-request races, and the sign-out, sign-in,
+payment-transition and coupon scenarios. These fixtures do not
 contact Commerce.
 
 ## Known console errors
@@ -794,11 +821,15 @@ relevant allowlist entry when the underlying issue is fixed or configured.
 
 ## Findings and traces
 
-Violations do not stop exploration early. Exit code `2` means properties failed;
-`1` means a runner/tool error. A clean bounded run is not proof of correctness.
+Violations do not stop exploration early, except with `--verify-order-data`,
+which passes `--exit-on-violation`. Exit code `2` means properties failed (or a
+scenario report recorded differences); `1` means a runner/tool error or
+incomplete coverage. A clean bounded run is not proof of correctness.
 
-Every run writes `run.json`, `run.log` and `trace.bin` into a unique, gitignored
-`.bombadil/` directory. Traces can contain cart identifiers and screenshots:
+Every run writes `run.json`, `run.log` and `trace.bin` (campaigns:
+`trace-<n>.bin` and `summary.json`) into a unique, gitignored
+`.bombadil/` directory, plus `pdp-cart.json`, `integrity.json`, `coupon.json`,
+`payment.json`, `signin.json` or `signout.json` for the matching mode. Traces can contain cart identifiers and screenshots:
 keep them local and do not commit them. Test code is excluded from EDS delivery.
 The runner prints the inspect command.
 
