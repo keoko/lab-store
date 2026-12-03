@@ -21,18 +21,21 @@ async function checkProperty(context, mode, expectedCode) {
   const spec = `${directory}/specification.mjs`;
   const trace = `${directory}/trace.bin`;
   const initial = mode === 'malformed' ? '{' : JSON.stringify(brokenCart);
-  const repair = mode === 'transient'
-    ? `setTimeout(() => sessionStorage.setItem('DROPIN__CART__CART__DATA',
-        ${JSON.stringify(JSON.stringify(emptyCart))}), 1000);`
-    : '';
   await writeFile(html, `<html><body><script>
     sessionStorage.setItem('DROPIN__CART__CART__DATA', ${JSON.stringify(initial)});
-    ${repair}
   </script></body></html>`);
   await writeFile(spec, `
     export { cartCacheIsConsistent } from ${JSON.stringify(specification)};
     import { actions, registerCustomAction } from '@antithesishq/bombadil/browser';
     const pause = registerCustomAction('testPause', async (_document, window) => {
+      ${mode === 'transient' ? `
+        if (!window.fixtureRepaired) {
+          await new Promise(resolve => window.setTimeout(resolve, 1000));
+          window.sessionStorage.setItem('DROPIN__CART__CART__DATA',
+            ${JSON.stringify(JSON.stringify(emptyCart))});
+          window.fixtureRepaired = true;
+        }
+      ` : ''}
       await new Promise(resolve => window.setTimeout(resolve, 100));
     });
     export const tick = actions(() => [pause()]);

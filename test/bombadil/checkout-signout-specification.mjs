@@ -158,19 +158,19 @@ const signOut = registerCustomAction('signOutOfCheckout', async (document, windo
   const storage = window.sessionStorage;
   const link = [...document.querySelectorAll('.checkout-login-form__link')]
     .find((element) => /sign out/i.test(element.textContent));
-  if (window.location.pathname !== '/checkout' || !link || storage.getItem('bombadil-signed-out')) return;
-  const book = JSON.parse(storage.getItem('bombadil-address-book') || '[]');
+  if (window.location.pathname !== '/checkout' || !link
+    || storage.getItem('bombadil-signout-requested')) return;
   const wishlist = storage.getItem('DROPIN__WISHLIST__WISHLIST__DATA') || '';
   const values = [
     storage.getItem('bombadil-customer-email'),
-    ...book.flatMap((address) => [].concat(address.street ?? [])),
+    ...JSON.parse(storage.getItem('bombadil-saved-address-streets') || '[]'),
     ...(storage.getItem('bombadil-private-typed')
       ? [privateAddress.firstname, privateAddress.lastname, privateAddress.street,
         privateAddress.city, privateAddress.telephone] : []),
     wishlist.match(/"sharing_?code"\s*:\s*"([^"]+)"/i)?.[1],
   ].filter(Boolean);
   storage.setItem('bombadil-private-values', JSON.stringify([...new Set(values)]));
-  storage.setItem('bombadil-signed-out', String(Date.now()));
+  storage.setItem('bombadil-signout-requested', String(Date.now()));
   link.click();
 });
 
@@ -185,8 +185,17 @@ const enterAsGuest = registerCustomAction('enterCheckoutAsGuest', async (_docume
 // and the page text are searched for the recorded customer values.
 const signOutReport = extract(({ document, window }) => {
   const storage = window.sessionStorage;
-  const signedOut = Boolean(storage.getItem('bombadil-signed-out'));
+  const requested = Boolean(storage.getItem('bombadil-signout-requested'));
   const cart = readCartReport(storage);
+  const signOutLink = [...document.querySelectorAll('.checkout-login-form__link')]
+    .some((element) => /sign out/i.test(element.textContent));
+  const guestEmailField = Boolean(document.getElementById('customer-email'));
+  if (requested && !storage.getItem('bombadil-signed-out')
+    && !document.cookie.includes('auth_dropin_user_token=') && !signOutLink
+    && (window.location.pathname === '/cart' || guestEmailField)) {
+    storage.setItem('bombadil-signed-out', String(Date.now()));
+  }
+  const signedOut = Boolean(storage.getItem('bombadil-signed-out'));
   const values = JSON.parse(storage.getItem('bombadil-private-values') || '[]');
   const places = {};
   if (signedOut && !cart.signingIn) {
@@ -204,15 +213,15 @@ const signOutReport = extract(({ document, window }) => {
     places.page = document.body?.innerText || '';
   }
   return {
+    requested,
     signedOut,
     privateTyped: Boolean(storage.getItem('bombadil-private-typed')),
     values: values.length,
     guestCheckout: Boolean(storage.getItem('bombadil-guest-checkout')),
     leaks: cart.signingIn ? cart.privacyLeaks || [] : customerDataLeaks(values, places),
     cart,
-    signOutLink: [...document.querySelectorAll('.checkout-login-form__link')]
-      .some((element) => /sign out/i.test(element.textContent)),
-    guestEmailField: Boolean(document.getElementById('customer-email')),
+    signOutLink,
+    guestEmailField,
   };
 });
 
@@ -221,7 +230,7 @@ export const signOutExploration = weighted([
     const state = checkoutState.current;
     const report = signOutReport.current;
     const { cart } = report;
-    if (!report.signedOut) {
+    if (!report.requested) {
       if (!state.customerReady) {
         if (state.path !== '/cart' || !state.cartReady || state.customerSeeding
           || state.customerAttempts >= 3) return [];
@@ -238,6 +247,7 @@ export const signOutExploration = weighted([
       }
       return [];
     }
+    if (!report.signedOut) return [];
     if (cart.signingIn) {
       return state.signedIn && !cart.checked && !cart.pending && !cart.error
         ? [checkMergedCart()] : [];
@@ -257,12 +267,12 @@ export const signOutExploration = weighted([
 // sharing code) may remain in storage, cookies, form fields or the page.
 export const signOutLeavesNoCustomerData = always(() => signOutReport.current.leaks.length === 0);
 
-export const signOutEndsSession = always(now(() => signOutReport.current.signedOut)
+export const signOutEndsSession = always(now(() => signOutReport.current.requested)
   .implies(eventually(() => !checkoutState.current.signedIn
     || Boolean(signOutReport.current.cart.signingIn)).within(10, 'seconds')));
 
 // A checkout reached after sign-out is a guest checkout: an email field and no Sign Out link.
-export const signedOutCheckoutIsGuest = always(now(() => signOutReport.current.signedOut
+export const signedOutCheckoutIsGuest = always(now(() => signOutReport.current.requested
   && !signOutReport.current.cart.signingIn && checkoutState.current.path === '/checkout')
   .implies(eventually(() => checkoutState.current.path !== '/checkout'
     || Boolean(signOutReport.current.cart.signingIn)

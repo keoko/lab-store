@@ -437,6 +437,10 @@ customer cart and opens checkout. Bombadil may choose "Use a different address"
 and type a distinctive private address (`privateAddress` in `checkout-policy.mjs`)
 before clicking "Sign Out". Before the click it records the customer's values:
 email, saved address street, the typed address and the wishlist `sharing_code`.
+Saved street values are retained separately from the normalized address-book
+comparison keys. Clicking the link records a sign-out request, not completion:
+privacy checks start only after the auth cookie is gone, the Sign Out link is
+absent, and either the cart redirect or guest email field is present.
 After the sign-out redirect it adds the product to a new guest cart and opens the
 guest checkout. It then signs back in and compares fresh backend cart reads from
 before sign-out, before sign-in and after the guest cart merges. Quantities must
@@ -447,7 +451,8 @@ and browser storage local. Properties:
 - `signOutLeavesNoCustomerData`: after sign-out, no recorded value appears in
   sessionStorage or localStorage (except the test's own `bombadil-` keys), cookies,
   form fields or page text (case-insensitive, URL-encoded copies included).
-- `signOutEndsSession`: the auth cookie is gone within ten seconds.
+- `signOutEndsSession`: the auth cookie is gone within ten seconds of the request,
+  even when logout never reaches the completed state.
 - `signedOutCheckoutIsGuest`: a checkout reached after sign-out shows the guest
   email field and no Sign Out link within 20 seconds.
 - `signOutPreservesCustomerCart`: the merged cart contains exactly the customer

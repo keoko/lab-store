@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import {
   combineRunReports, createRunReport, recordTraceState, summarizeCampaign,
 } from './campaign-report.mjs';
-import { checkoutFieldIds } from './checkout-fuzz-policy.mjs';
+import { checkoutFieldIds, serverAddressBook } from './checkout-fuzz-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
 const binary = fileURLToPath(new URL('node_modules/.bin/bombadil', root));
@@ -54,7 +54,7 @@ async function runProbeFixture(context, {
   const received = [];
   let served = 0;
   const server = createServer((request, response) => {
-    const module = request.url.match(/^\/scripts\/__dropins__\/(storefront-account|storefront-checkout|tools)\/([\w/.-]+)$/);
+    const module = request.url.match(/^\/scripts\/__dropins__\/(storefront-account|storefront-auth|storefront-checkout|tools)\/([\w/.-]+)$/);
     if (module && !module[2].split('/').includes('..')) {
       const file = new URL(`node_modules/@dropins/${module[1]}/${module[2]}`, root);
       readFile(file).then((content) => {
@@ -86,21 +86,33 @@ async function runProbeFixture(context, {
       window.addEventListener('unhandledrejection', event =>
         window.fixtureErrors.push(String(event.reason)));
       </script><script type="module">${pageScript}</script><script>
-      setTimeout(async () => {
+      const fixtureRequest = setInterval(async () => {
+        if (!window.bombadilFetchProbe
+          || window.fetch !== window.bombadilFetchProbe.fetch) return;
+        clearInterval(fixtureRequest);
+        await new Promise(resolve => setTimeout(resolve, 1500));
         const response = await fetch('/graphql', {
           method: 'POST',
           body: ${JSON.stringify(requestBody)},
         });
         const body = await response.json();
         ${afterResponse}
-      }, 1500);
+      }, 20);
     </script></body></html>`);
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   context.after(() => new Promise((resolve) => { server.close(resolve); }));
   await writeFile(spec, `
     export { ${properties.join(', ')} } from ${JSON.stringify(specificationPath)};
-    import { actions, registerCustomAction } from '@antithesishq/bombadil/browser';
+    import { always } from '@antithesishq/bombadil';
+    import { actions, extract as fixtureExtract, registerCustomAction }
+      from '@antithesishq/bombadil/browser';
+    import { backendProbe as installFixtureProbe }
+      from ${JSON.stringify(fileURLToPath(new URL('checkout-state.mjs', import.meta.url)))};
+    const fixtureProbe = fixtureExtract(({window}) => ({
+      installed: installFixtureProbe(window).fetch === window.fetch,
+    }));
+    export const fixtureProbeIsInstalled = always(() => fixtureProbe.current.installed);
     const pause = registerCustomAction('testPause', async (_document, window) => {
       await new Promise(resolve => window.setTimeout(resolve, 100));
     });
@@ -110,11 +122,26 @@ async function runProbeFixture(context, {
     const child = spawn(binary, [
       'browser', 'test', '--headless', '--time-limit', timeLimit, '--output-path', trace,
       `http://127.0.0.1:${server.address().port}${path}`, spec,
-    ]);
+    ], { detached: process.platform !== 'win32' });
+    const stop = () => {
+      if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+      try {
+        if (process.platform === 'win32') child.kill('SIGKILL');
+        else process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+    };
+    const timer = setTimeout(stop, 35000);
+    context.after(stop);
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
-    child.on('close', (code) => resolve({ code, output }));
+    child.on('error', (error) => { output += error.message; });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, output });
+    });
   });
   const inspection = spawnSync(binary, ['trace', trace, '--json'], {
     encoding: 'utf8', timeout: 10000, maxBuffer: 16 * 1024 * 1024,
@@ -132,9 +159,131 @@ async function runProbeFixture(context, {
     states: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'campaignState')?.value),
     progress: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'progress')?.value),
     methodChecks: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'rejectedMethodChecks')?.value),
+    signOutReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signOutReport')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
+
+const savedAddressResponse = {
+  data: {
+    customer: {
+      addresses: [{
+        id: 1,
+        firstname: 'Saved',
+        lastname: 'Austin',
+        street: ['1 Saved Street'],
+        city: 'Austin',
+        postcode: '78758',
+        country_code: 'US',
+        telephone: '2025550100',
+        region: { region_code: 'TX' },
+      }],
+    },
+  },
+};
+
+test('customer setup keeps saved-street privacy values separate from the normalized book', async (context) => {
+  const actionModule = fileURLToPath(new URL('checkout-actions.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    path: '/cart',
+    timeLimit: '7s',
+    properties: ['campaignNeverPlacesOrders'],
+    graphql: savedAddressResponse,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-auth/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'auth_dropin_user_token=fixture-token; path=/';
+    `,
+    actionSource: `
+      import { seedCustomer } from ${JSON.stringify(actionModule)};
+      const progress = fixtureExtract(({window}) => ({
+        ready: !!window.sessionStorage.getItem('bombadil-customer-ready'),
+        book: JSON.parse(window.sessionStorage.getItem('bombadil-address-book') || 'null'),
+        streets: JSON.parse(window.sessionStorage.getItem('bombadil-saved-address-streets') || 'null'),
+      }));
+      export const tick = actions(() => progress.current.ready ? [pause()] : [seedCustomer(1)]);
+    `,
+  });
+  const prepared = result.progress.find((value) => value?.ready);
+  assert.ok(prepared, result.output);
+  assert.deepEqual(prepared.book, serverAddressBook(savedAddressResponse));
+  assert.deepEqual(prepared.streets, ['1 Saved Street']);
+});
+
+async function checkSignOut(context, { leak = false, stuck = false } = {}) {
+  const specificationPath = fileURLToPath(new URL('checkout-signout-specification.mjs', import.meta.url));
+  return runProbeFixture(context, {
+    specificationPath,
+    path: '/checkout',
+    timeLimit: stuck ? '13s' : '7s',
+    properties: ['signOutLeavesNoCustomerData', 'signOutEndsSession', 'signedOutCheckoutIsGuest'],
+    graphql: async (source) => {
+      if (source.includes('RevokeFixtureToken')) {
+        await new Promise((resolve) => { setTimeout(resolve, 750); });
+      }
+      return { data: {} };
+    },
+    markup: `<div class="checkout__shipping-form"><input id="shipping_firstname" value="Saved"></div>
+      <button class="checkout-login-form__link" id="fixture-signout">Sign Out</button>
+      <p>customer@example.invalid</p>`,
+    pageScript: `
+      document.cookie = 'auth_dropin_user_token=fixture-token; path=/';
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+      sessionStorage.setItem('bombadil-customer-ready', '1');
+      sessionStorage.setItem('bombadil-private-typed', String(Date.now()));
+      sessionStorage.setItem('bombadil-customer-email', 'customer@example.invalid');
+      sessionStorage.setItem('bombadil-signout-cart', '{"customer":{"fixture":1}}');
+      sessionStorage.setItem('bombadil-address-book',
+        ${JSON.stringify(JSON.stringify(serverAddressBook(savedAddressResponse)))});
+      sessionStorage.setItem('bombadil-saved-address-streets', '["1 Saved Street"]');
+      document.getElementById('fixture-signout').onclick = async () => {
+        const response = await fetch('/graphql', {
+          method: 'POST', body: 'mutation RevokeFixtureToken { x }',
+        });
+        await response.json();
+        ${stuck ? '' : `
+          document.cookie = 'auth_dropin_user_token=; Max-Age=0; path=/';
+          window.fixtureRevoked = true;
+          await new Promise(resolve => setTimeout(resolve, 500));
+          document.body.innerHTML = '<input id="customer-email">';
+          ${leak ? 'sessionStorage.setItem(\'leftover-address\', \'{"street":["1 Saved Street"]}\');' : ''}
+        `}
+      };
+    `,
+    actionSource: `
+      export { signOutExploration } from ${JSON.stringify(specificationPath)};
+      const progress = fixtureExtract(({window}) => ({ revoked: !!window.fixtureRevoked }));
+      export const tick = actions(() => [pause()]);
+    `,
+  });
+}
+
+test('sign-out privacy waits for revocation and the guest UI before checking customer data', async (context) => {
+  const result = await checkSignOut(context);
+  assert.deepEqual(result.violations, [], result.output);
+  assert.ok(result.signOutReports.some((value) => value?.requested && !value.signedOut));
+  assert.ok(result.signOutReports.some((value) => value?.signedOut));
+  assert.ok(result.progress.some((value, index) => (
+    value?.revoked && !result.signOutReports[index]?.signedOut
+  )), 'Revocation alone must not trigger the privacy check on the old customer UI.');
+  assert.ok(result.signOutReports.filter((value) => value?.requested && !value.signedOut)
+    .every((value) => value.leaks.length === 0));
+});
+
+test('sign-out privacy catches a saved street left after email and typed values are cleared', async (context) => {
+  const result = await checkSignOut(context, { leak: true });
+  assert.deepEqual(result.violations, ['signOutLeavesNoCustomerData'], result.output);
+  assert.ok(result.signOutReports.some((value) => value?.leaks.some((entry) => (
+    entry.where === 'sessionStorage:leftover-address' && entry.value === '1 Saved Street'
+  ))));
+});
+
+test('a sign-out request that never ends the authenticated session still fails', async (context) => {
+  const result = await checkSignOut(context, { stuck: true });
+  assert.deepEqual(result.violations, ['signOutEndsSession'], result.output);
+  assert.ok(result.signOutReports.some((value) => value?.requested));
+  assert.ok(result.signOutReports.every((value) => !value?.signedOut));
+});
 
 const countryResponse = {
   data: {

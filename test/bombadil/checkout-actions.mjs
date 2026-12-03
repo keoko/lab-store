@@ -36,21 +36,26 @@ async function setUpCustomer(window, target) {
     await getCustomerToken({ email, password, translations: { customerTokenErrorMessage: 'Sign-in failed' } });
     if (!signedIn()) throw new Error('Customer sign-in failed.');
   }
-  const readBook = async () => serverAddressBook({
-    data: await call(`{ customer { addresses { id firstname lastname street city postcode
-      country_code telephone region { region_code } } } }`),
-  });
+  const readBook = async () => {
+    const data = await call(`{ customer { addresses { id firstname lastname street city postcode
+      country_code telephone region { region_code } } } }`);
+    return {
+      book: serverAddressBook({ data }),
+      streets: data?.customer?.addresses?.flatMap((address) => address.street || []) || [],
+    };
+  };
   const existing = await readBook();
-  if (!existing) throw new Error('Customer address book is unavailable.');
-  const inputs = testSavedAddresses.slice(existing.length, target);
+  if (!existing.book) throw new Error('Customer address book is unavailable.');
+  const inputs = testSavedAddresses.slice(existing.book.length, target);
   for (let index = 0; index < inputs.length; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     await call(`mutation ($input: CustomerAddressInput!) {
       createCustomerAddress(input: $input) { id } }`, { input: inputs[index] });
   }
-  const book = await readBook();
+  const { book, streets } = await readBook();
   if (!book || book.length !== target) throw new Error('Customer address book setup failed.');
   window.sessionStorage.setItem('bombadil-address-book', JSON.stringify(book));
+  window.sessionStorage.setItem('bombadil-saved-address-streets', JSON.stringify(streets));
   window.sessionStorage.setItem('bombadil-customer-ready', String(target));
 }
 
