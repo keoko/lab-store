@@ -63,7 +63,7 @@ Setup uses APIs and scripted field filling; it focuses the dialog trigger once.
 Dialog activation, forward traversal and dismissal then use Bombadil's real
 Enter, Tab and Escape key actions, never synthetic keyboard events or `.click()`.
 After at least a full forward tab cycle, extra Tabs or Escape are chosen randomly.
-The probe monitors focus between snapshots and checks:
+The probe monitors focus between snapshots and `dialogKeyboardContract` checks:
 
 - Keyboard activation opens the dialog within 15 seconds.
 - Focus does not escape to background page controls or remain on hidden/inert
@@ -71,20 +71,27 @@ The probe monitors focus between snapshots and checks:
   background-control escape.
 - Escape dismisses the dialog within two seconds.
 - Focus returns to the still-visible trigger within one second and remains there
-  for the closing observation window.
+  for 300 ms.
 
+`keyboardNeverPlacesOrders` fails on any blocked or observed order.
 `keyboard.json` records traversal, dismissal, restoration and any failures.
 The runner requires a complete cycle, at least three Tab presses and two distinct
-dialog focus targets: a short run or missing dialog cannot pass silently.
+dialog focus targets: a short run or missing dialog cannot pass silently. It exits
+with `2` for recorded contract failures and `1` for incomplete coverage or setup
+errors.
 `keyboardScenarioCompletes` also gives the complete scenario a two-minute bound.
 The probe completes one open/traverse/dismiss cycle per run; repeated re-opening,
 typing into dialogs and Shift+Tab are not covered. Bombadil 0.8.0's `PressKey`
 does not expose modifier chords.
 
-Both modes reject fuzzing, order flags, customer modes and other scenarios.
+Both modes reject fuzzing, order flags, customer modes, a non-default `--sku`,
+`--faults`, `--payment-transitions` and `--coupon-code`. Checkout mode allows
+only `/cart` and `/checkout`; cart mode only `/cart`. Cart setup also requires a
+fresh guest with an empty cart.
 No sign-in or product-update submission is generated, and the shared fetch guard
 blocks order requests. Guest carts remain on the sandbox. Browser fixtures use
-the actual shared modal implementation at desktop, tablet and mobile widths;
+the actual shared modal implementation behind a checkout-style Sign in trigger at
+desktop, tablet and mobile widths (the cart Edit trigger has no fixture);
 deliberately broken focus containment, Escape and restoration must fail.
 
 ## Product page add-to-cart integrity
@@ -282,7 +289,10 @@ npm run test:bombadil -- --scope checkout --allow-cart --fuzz --swarm --swarm-pr
 
 `--swarm` lets Bombadil choose one profile per fresh browser run. The choice is a
 named action in the trace and remains in sessionStorage across cart/checkout
-navigation. `--swarm-profile` pins it for comparisons or diagnosis:
+navigation. `--swarm-profile` pins it for comparisons or diagnosis. `--swarm`
+requires `--fuzz`; `--swarm-profile` requires `--swarm` and accepts `random`
+(the default), `fields`, `country-methods` or `navigation`.
+`swarmProfileStaysFixed` fails if a run's profile changes once chosen.
 
 | Profile | Exploration after the unchanged valid checkout setup |
 |---|---|
@@ -295,7 +305,7 @@ in every profile. None generates Place order clicks, even blocked ones.
 Without `--swarm`, the original mixed generator (including its blocked-order race
 probes and weights) is unchanged.
 
-`summary.json` groups runs by profile and adds observed UI transitions, observed
+`summary.json` groups runs by profile (`mixed` without `--swarm`) and adds observed UI transitions, observed
 server-state transitions, distinct property/message violations and per-minute
 rates. UI transitions compare visible fields, toggles, selected methods and
 countries after preparation, within the same page. Server transitions compare
@@ -307,9 +317,11 @@ Violations are deduplicated by property and message within each aggregate.
 
 A pinned campaign requires an observed UI transition in that profile. A random
 campaign requires one in **each** profile; missing profiles are incomplete, not
-passing coverage. Random selection does not guarantee all three in a short
+passing coverage, and the runner exits with `1` (unless already failing).
+Random selection does not guarantee all three in a short
 campaign: increase the time limit or run each pinned profile. All existing
-fresh-browser, route, sandbox and no-order checks still apply.
+fresh-browser, route, sandbox and no-order checks still apply; the mixed
+generator's address/method race-coverage notice is skipped under `--swarm`.
 
 Initial 45-second live samples exercised all three pinned profiles without order
 attempts. `fields` reported unshown shipping-city/last-name rejections, and
@@ -763,7 +775,9 @@ pages. Action generators explicitly select gallery, facet, pagination and
 mini-cart controls; the opt-in specification adds PDP add-to-cart and cart
 remove/quantity controls. The storefront and cart specifications export no generic
 clicks, text input, form submission, wishlist, authentication, checkout, order or
-payment actions; those exist only in the PDP and checkout scopes described above.
+payment actions; those exist only in the PDP and checkout scopes described above
+(`--keyboard` adds only its own key presses and, in the cart scope, the keyboard
+test item).
 This is an action allowlist, not a network firewall: the site still makes its
 normal backend requests.
 
@@ -797,8 +811,9 @@ billing address fails only `billingFollowsShipping`, while matching addresses or
 an unchecked box pass. Registered fixtures check that a different cart address, a
 changed address book, a dropped save flag, or a shipping form on a virtual cart
 each fail only their property. Further fixtures cover country-dependent address
-forms, rejected-method readback, order-request races, and the sign-out, sign-in,
-payment-transition and coupon scenarios. These fixtures do not
+forms, rejected-method readback, order-request races, the upstream address-setter
+reproducer, swarm profile/report accounting, keyboard modal contracts, and the
+sign-out, sign-in, payment-transition and coupon scenarios. These fixtures do not
 contact Commerce.
 
 ## Known console errors
@@ -829,7 +844,7 @@ incomplete coverage. A clean bounded run is not proof of correctness.
 Every run writes `run.json`, `run.log` and `trace.bin` (campaigns:
 `trace-<n>.bin` and `summary.json`) into a unique, gitignored
 `.bombadil/` directory, plus `pdp-cart.json`, `integrity.json`, `coupon.json`,
-`payment.json`, `signin.json` or `signout.json` for the matching mode. Traces can contain cart identifiers and screenshots:
+`payment.json`, `signin.json`, `signout.json` or `keyboard.json` for the matching mode. Traces can contain cart identifiers and screenshots:
 keep them local and do not commit them. Test code is excluded from EDS delivery.
 The runner prints the inspect command.
 
