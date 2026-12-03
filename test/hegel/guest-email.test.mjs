@@ -105,10 +105,14 @@ test('sandbox: the in-memory guest email behaves like Commerce', { skip }, async
 // sees a cart sync error rather than an invalid-email message. (It is also stricter elsewhere:
 // `ä@ex.com` and `a@ex.c_m` are refused by the form, yet Commerce accepts them.)
 const formEmails = 'Commerce accepts every email the checkout login form accepts';
+// The form's own pattern (`checkout.f` in the drop-in, case-insensitive), so most drawn
+// emails pass the form; formAcceptsEmail stays the oracle should the drop-in change it.
+const FORM_ATOM = "[a-zA-Z0-9,!#$%&'*+/=?^_`{|}~-]+";
+const formShaped = gs.fromRegex(`${FORM_ATOM}(\\.${FORM_ATOM})*@([a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}`);
 async function runFormEmails(rejects, testSettings) {
   const page = await loadCartAndCheckout(await modelTransport());
   await hegel.testAsync(async (tc) => {
-    const email = tc.draw(emailInput, 'email');
+    const email = tc.draw(gs.oneOf(formShaped, emailInput), 'email');
     if (!page.formAcceptsEmail(email)) return;
     assert.ok(!await rejects(email), `Commerce rejects ${JSON.stringify(email)}, which the checkout form accepts`);
   }, testSettings);
