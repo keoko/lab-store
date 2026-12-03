@@ -34,12 +34,15 @@ This downloads the reviewed Adobe SDK if absent, verifies its SHA-256, and cache
 it in ignored `.artifacts/`. The cases then run without Commerce or PayPal network
 access. Changed SDK bytes fail closed until the new source is reviewed.
 
-`npm test` builds all proofs and the native reference executable, prints the
-theorems' axiom dependencies, and runs Node/Hegel tests. The build treats Lean
+`npm test` builds all proofs and the native reference executable (`Main.lean`),
+prints the audited theorems' axiom dependencies (`ProofAudit.lean`), and runs the
+Node/Hegel tests in `test/*.test.mjs` (including the drop-in tests that
+`npm run test:dropin` runs alone). The build treats Lean
 warnings, including unfinished `sorry` proofs, as errors. No Mathlib dependency
 is needed. The audited theorems use only Lean's standard axioms (`propext`,
-`Quot.sound` and, for `placed_matches`, `Classical.choice`); no application-specific
-axioms are introduced.
+`Quot.sound`, and `Classical.choice` for the `Cart`, `Composed` and
+`Settlement.at_most_one_order` theorems and `placed_matches`); no
+application-specific axioms are introduced.
 
 To send a synthetic trace directly to the reference executable:
 
@@ -54,7 +57,8 @@ repeat the uncertain operation.
 
 ## Protocol and assumptions
 
-The model covers **one logical checkout**, with a fixed cart and payment method:
+The model (`Payment/Model.lean`) covers **one logical checkout**, with a fixed
+cart and payment method:
 
 ```text
 ready -> paying -> prepared -> ordering -> confirmed
@@ -191,7 +195,7 @@ value always changes in the same step as the checkbox, then billing equals shipp
 whenever the box is checked and the queue is empty. This holds for every event
 sequence that contains no partially applied combined mutation.
 
-Three counterexamples, each checked by `decide`, show what the assumptions buy:
+Three examples, each checked by `decide`, show what the assumptions buy:
 
 - **Effect lag.** This is the real ordering, where publishing happens after render.
   The trace is: re-check the box, then save shipping before the effect runs. The
@@ -204,7 +208,11 @@ Three counterexamples, each checked by `decide`, show what the assumptions buy:
 ### Browser reproduction
 
 `npm run probe:billing` runs the trace against the real drop-in. It uses a local
-server on port 3107 and a real guest cart, and blocks payment and order writes.
+server on port 3107 (override with `PAYMENT_PROBE_ORIGIN`, which must be localhost),
+creates a new real guest cart on each run, and blocks payment and order writes
+(`createPaymentOrder`, `placeOrder`, `createVaultCard`, `capturePayment`). It prints
+a JSON report and saves `billing-control.png`, `billing-race.png` and
+`billing-place-order.png` screenshots in ignored `.artifacts/browser/`.
 
 **API-driven race.** With the box unticked, the probe ticks it and calls the
 drop-in's `setShippingAddress` in the same task. The published `isBillToShipping`
@@ -276,7 +284,8 @@ with a render in between: the first tap is ignored and the second places correct
 
 `npm run probe:place-order` changes a guest's email and presses Place Order right
 away, on a phone-sized touch screen, with `placeOrder` and payment writes blocked
-(same local setup as the billing probe). Times are from the press:
+(same local setup as the billing probe, including a new guest cart; the order uses
+Check / Money order). Times are from the press:
 
 | Press | What happened | Matches |
 | --- | --- | --- |
@@ -292,10 +301,12 @@ was blocked, the probe shows it was sent before the new email reached the cart, 
 which email the order would have used. Real mobile browsers weren't tested; the
 probe uses Chrome's touch emulation.
 
-The probe asserts these outcomes: real touch/mouse input must not deliver a click
-or send `placeOrder` while the email save is pending; the same-task case must send
-a blocked `placeOrder` before the email save completes. Payment and order writes
-remain blocked, so no order is submitted.
+The probe asserts these outcomes: for real touch/mouse input, the button must render
+disabled during the email save, no click may reach it and no `placeOrder` may be
+sent; the same-task case must send a blocked `placeOrder` before the email save
+completes. In every case the new email must reach the cart. Payment and order writes
+remain blocked, so no order is submitted. The probe prints a JSON report and saves
+`place-order-tap.png` and `place-order-same-task.png` in `.artifacts/browser/`.
 
 ## Connection to the implementation
 
