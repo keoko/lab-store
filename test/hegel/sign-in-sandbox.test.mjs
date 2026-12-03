@@ -7,20 +7,19 @@ import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { cartFromModel, loadCart } from './cart-harness.mjs';
 import { deliverEvents, loadDropin } from './dropin-realm.mjs';
+import { tick } from './page-harness.mjs';
 import {
   cartFromSandbox, createCustomer, createGuestCart, gql, sandboxEnabled, sandboxFetch,
 } from './sandbox.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
 
-const tick = () => new Promise((done) => { setTimeout(done, 10); });
-
 async function settle(transport) {
   for (let quiet = 0; quiet < 3;) {
     const before = transport.requests.length;
     await Promise.allSettled(transport.inFlight); // eslint-disable-line no-await-in-loop
     await deliverEvents(); // eslint-disable-line no-await-in-loop
-    await new Promise((done) => { setTimeout(done, 20); }); // eslint-disable-line no-await-in-loop
+    await tick(20); // eslint-disable-line no-await-in-loop
     quiet = transport.requests.length === before ? quiet + 1 : 0;
   }
 }

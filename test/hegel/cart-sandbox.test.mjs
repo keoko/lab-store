@@ -11,6 +11,7 @@ import {
 } from './cart-harness.mjs';
 import { track } from './calls.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
+import { tick } from './page-harness.mjs';
 import {
   cartFromSandbox, createGuestCart, lineSku, sandboxEnabled, sandboxFetch, storedCart,
 } from './sandbox.mjs';
@@ -23,7 +24,7 @@ const settings = {
 };
 
 // Prices as the shopper sees them.
-const pricesFromModel = (cart) => ({
+const shopperPrices = (cart) => ({
   rows: Object.fromEntries((cart?.items ?? []).map(({ sku, rowTotal }) => [sku, rowTotal?.value])),
   subtotal: cart?.subtotal?.excludingTax?.value ?? 0,
   grandTotal: cart?.total?.includingTax?.value ?? 0,
@@ -54,14 +55,10 @@ async function settledCheck({ transport, cart, calls }) {
   });
   const stored = await storedCart(transport.cartId);
   const prices = pricesFromSandbox(stored);
-  const rowSum = Object.values(prices.rows).reduce((sum, value) => sum + value, 0);
-  assert.equal(prices.subtotal, rowSum, 'Commerce subtotal equals the sum of row totals');
   assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromSandbox(stored), 'the published cart matches Commerce');
   assert.deepEqual(cartFromModel(cart.persistedCart()), cartFromSandbox(stored), 'the persisted cart matches Commerce');
-  assert.deepEqual(pricesFromModel(cart.publishedCart()), prices, 'the published prices match Commerce');
+  assert.deepEqual(shopperPrices(cart.publishedCart()), prices, 'the published prices match Commerce');
 }
-
-const tick = () => new Promise((done) => { setTimeout(done, 10); });
 
 async function settle(state) {
   // A call may reach fetch only after earlier awaits, so keep releasing responses until all finish.

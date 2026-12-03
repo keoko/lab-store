@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
+  SKUS, cartFromBackend, cartFromModel, createCartBackend, lineQuantities, loadCart,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
 import { detects, knownGap } from './known-gap.mjs';
@@ -40,13 +40,14 @@ const machine = {
   rules: {
     add: (tc, state) => {
       const sku = tc.draw(gs.sampledFrom(SKUS), 'sku');
-      track(state.calls, `addProductsToCart(${sku})`, state.cart.addProductsToCart([{ sku, quantity: 1 }]));
+      const quantity = tc.draw(lineQuantities(), 'quantity');
+      track(state.calls, `addProductsToCart(${sku}×${quantity})`, state.cart.addProductsToCart([{ sku, quantity }]));
     },
     updateQuantity: (tc, state) => {
       const lines = state.cart.persistedCart()?.items ?? [];
       if (lines.length === 0) return;
       const { uid, sku } = tc.draw(gs.sampledFrom(lines), 'line');
-      const quantity = tc.draw(gs.sampledFrom([0, 2]), 'quantity');
+      const quantity = tc.draw(lineQuantities(0), 'quantity');
       track(state.calls, `updateProductsFromCart(${sku}→${quantity})`, state.cart.updateProductsFromCart([{ uid, quantity }]));
     },
     signIn: (_tc, state) => {
@@ -64,9 +65,10 @@ const machine = {
 
 async function runSignInProperty({ concurrent, mutate }) {
   await hegel.testAsync(async (tc) => {
-    const customerLines = tc.draw(gs.arrays(gs.composite((inner) => ({
-      sku: inner.draw(gs.sampledFrom(SKUS), 'sku'), quantity: 1,
-    })), { maxSize: 1 }), 'customerCart');
+    // Customer lines stay small: what mergeCarts does past the line maximum isn't modeled.
+    const customerLines = tc.draw(gs.composite((inner) => SKUS
+      .filter((sku) => inner.draw(gs.booleans(), `has ${sku}`))
+      .map((sku) => ({ sku, quantity: inner.draw(gs.integers({ minValue: 1, maxValue: 4 }), `${sku} quantity`) }))), 'customerCart');
     const backend = createCartBackend({ customerLines });
     const cart = await loadCart({ fetch: backend.fetch, mutate });
     const state = { backend, cart, calls: [] };
