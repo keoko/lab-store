@@ -87,7 +87,9 @@ export const seed = registerCustomAction('seedCheckoutGuestOnce', async (_docume
   const moduleUrl = new URL('/scripts/__dropins__/storefront-cart/api.js', window.location.origin).href;
   const { addProductsToCart } = await import(moduleUrl);
   const cached = JSON.parse(window.sessionStorage.getItem('DROPIN__CART__CART__DATA') || 'null');
-  if (!cached?.totalQuantity) await addProductsToCart([{ sku: mode.sku, quantity: 1 }]);
+  if (!cached?.totalQuantity) {
+    await addProductsToCart([{ sku: mode.sku, quantity: mode.paymentTransitions ? 3 : 1 }]);
+  }
 });
 
 export const enter = registerCustomAction('enterGuestCheckout', async (_document, window) => {

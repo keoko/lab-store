@@ -161,6 +161,7 @@ async function runProbeFixture(context, {
     methodChecks: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'rejectedMethodChecks')?.value),
     signOutReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signOutReport')?.value),
     signInReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signInReport')?.value),
+    paymentReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'paymentReport')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
@@ -462,6 +463,137 @@ test('checkout sign-in specification loads as a complete Bombadil entry point', 
   });
   assert.equal(result.code, 0, result.output);
   assert.ok(result.signInReports.length > 0);
+});
+
+async function checkPaymentTransitions(context, fault = '') {
+  let payment = 'checkmo';
+  let shipping = 'flatrate';
+  let country = 'US';
+  const specificationPath = fileURLToPath(new URL('checkout-payment-specification.mjs', import.meta.url));
+  const actionModule = fileURLToPath(new URL('checkout-payment-actions.mjs', import.meta.url));
+  return runProbeFixture(context, {
+    specificationPath,
+    properties: ['paymentSelectionSurvivesUpdates', 'paymentScenarioCompletes'],
+    path: '/checkout',
+    timeLimit: fault === 'stale-payment' ? '26s' : '12s',
+    graphql: (source) => {
+      if (source.includes('BombadilPaymentCart')) {
+        if (fault === 'read-failed') return { errors: [{ message: 'Independent read unavailable.' }] };
+        const unavailable = country === 'MG'
+          && ['clear-unavailable', 'stale-payment'].includes(fault);
+        return {
+          data: {
+            cart: {
+              is_virtual: false,
+              selected_payment_method: unavailable ? null : { code: payment },
+              available_payment_methods: (unavailable ? ['checkmo'] : ['checkmo', 'purchaseorder', 'banktransfer'])
+                .map((code) => ({ code })),
+              shipping_addresses: [{
+                country: { code: country },
+                selected_shipping_method: { carrier_code: shipping, method_code: shipping },
+                available_shipping_methods: ['flatrate', 'freeshipping'].map((code) => ({
+                  carrier_code: code, method_code: code, available: true,
+                })),
+              }],
+            },
+          },
+        };
+      }
+      if (source.startsWith('{')) {
+        const { variables } = JSON.parse(source);
+        if (variables?.payment) payment = variables.payment;
+        if (variables?.shipping) shipping = variables.shipping;
+        if (variables?.country) country = variables.country;
+      }
+      return { data: {} };
+    },
+    markup: `
+      <label><input name="payment-method" type="radio" value="checkmo" checked>Check</label>
+      <label><input name="payment-method" type="radio" value="purchaseorder">Purchase order</label>
+      <label><input name="payment-method" type="radio" value="banktransfer">Bank transfer</label>
+      <label><input name="shipping-method" type="radio" value="flatrate - flatrate" checked>Flat</label>
+      <label><input name="shipping-method" type="radio" value="freeshipping - freeshipping">Free</label>
+      <select id="shipping_country_code"><option value="US">US</option>
+        <option value="MG">Madagascar</option></select>
+      <button class="checkout-place-order__button">Place order</button>
+    `,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+      document.addEventListener('change', async event => {
+        const input = event.target;
+        let variables;
+        if (input.name === 'payment-method') variables = { payment: input.value };
+        if (input.name === 'shipping-method') variables = { shipping: input.value.split(' - ')[0] };
+        if (input.id === 'shipping_country_code') variables = { country: input.value };
+        if (!variables) return;
+        await fetch('/graphql', {
+          method: 'POST',
+          body: JSON.stringify({ query: 'mutation FixtureCheckoutSave { x }', variables }),
+        });
+        if (input.id === 'shipping_country_code' && ${JSON.stringify(fault)} === 'clear-unavailable') {
+          document.querySelectorAll('input[name="payment-method"]').forEach(radio => {
+            radio.checked = false;
+          });
+          document.querySelector('.checkout-place-order__button').disabled = true;
+        }
+      });
+    `,
+    actionSource: `
+      import { advancePayment, paymentReport } from ${JSON.stringify(actionModule)};
+      export const tick = actions(() => paymentReport.current.pending || paymentReport.current.error
+        || paymentReport.current.stage === 'complete' ? [pause()] : [advancePayment()]);
+    `,
+  });
+}
+
+test('payment transitions preserve eligible selection across confirmed shipping and country saves', async (context) => {
+  const result = await checkPaymentTransitions(context);
+  assert.deepEqual(result.violations, [], `${result.output}\n${JSON.stringify(result.paymentReports.at(-1))}`);
+  const report = result.paymentReports.find((value) => value?.stage === 'complete');
+  assert.ok(report, JSON.stringify(result.paymentReports.at(-1)));
+  assert.equal(report.chosen, 'banktransfer');
+  assert.equal(report.checks.shipping.cart.shipping_addresses[0].selected_shipping_method.method_code, 'freeshipping');
+  assert.equal(report.checks.country.cart.shipping_addresses[0].country.code, 'MG');
+  assert.ok(result.paymentReports.every((value) => !Object.keys(value?.observedCart || {}).length));
+});
+
+test('payment transitions accept clearing an unavailable choice and blocking order', async (context) => {
+  const result = await checkPaymentTransitions(context, 'clear-unavailable');
+  assert.deepEqual(result.violations, [], result.output);
+  assert.ok(result.paymentReports.some((value) => value?.stage === 'complete'));
+});
+
+test('payment transitions detect stale UI after fresh Commerce removes the chosen payment', async (context) => {
+  const result = await checkPaymentTransitions(context, 'stale-payment');
+  assert.ok(result.violations.includes('paymentSelectionSurvivesUpdates'), result.output);
+  const report = result.paymentReports.find((value) => value?.checks.country);
+  assert.ok(report, JSON.stringify(result.paymentReports.at(-1)));
+  assert.ok(report.checks.country.differences.includes('selected payment is unavailable'));
+  assert.ok(result.paymentReports.every((value) => !Object.keys(value?.observedCart || {}).length));
+});
+
+test('payment transitions fail rather than claim coverage without an independent cart read', async (context) => {
+  const result = await checkPaymentTransitions(context, 'read-failed');
+  assert.ok(result.violations.includes('paymentSelectionSurvivesUpdates'), result.output);
+  const report = result.paymentReports.find((value) => value?.error);
+  assert.match(report?.error || '', /Independent payment cart read failed/);
+  assert.notEqual(result.paymentReports.at(-1)?.stage, 'complete');
+});
+
+test('payment specification loads as a complete Bombadil entry point', async (context) => {
+  const specificationPath = fileURLToPath(new URL('checkout-payment-specification.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    specificationPath,
+    properties: [],
+    path: '/checkout',
+    timeLimit: '3s',
+    graphql: { data: {} },
+    actionSource: `export * from ${JSON.stringify(specificationPath)};`,
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.ok(result.paymentReports.length > 0);
 });
 
 const countryResponse = {

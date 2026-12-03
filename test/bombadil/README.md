@@ -425,6 +425,47 @@ failed GraphQL calls, slowest GraphQL duration, and in-flight/failed `fetch`
 calls. The `fetch` probe is installed after the first snapshot of each page, so
 it can miss requests issued earlier.
 
+## Payment selection after checkout updates
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --payment-transitions --time-limit 2m
+```
+
+This single-run guest scenario seeds three `ADB150` items ($30 in the current
+sandbox) so that both free and flat-rate shipping are available. It selects a
+visible, enabled offline payment through its radio, switches to a different
+shipping method, then changes the shipping country to Madagascar. Each stage
+requires independent Commerce confirmation: clicking a control alone is not
+coverage. Purchase Order is excluded because it requires a reference before
+saving; this scenario targets auto-saving offline methods, not payment forms.
+
+- `paymentSelectionSurvivesUpdates`: the settled UI payment must equal the
+  independent cart's `selected_payment_method` and belong to its
+  `available_payment_methods`. A still-eligible choice must remain selected and
+  enabled. If it becomes ineligible, checkout must clear it and disable Place
+  order until a new eligible selection is made, not silently choose another.
+- `paymentScenarioCompletes`: all three stages must finish within two minutes.
+  The runner requires `selection`, `shipping` and `country` checks in
+  `payment.json`; short runs, missing alternate shipping, failed reads and changes
+  that never persist cannot count as passing coverage.
+
+`BombadilPaymentCart` uses low-level GraphQL with `cache: 'no-store'`, bypassing
+both the drop-in cache and the probe's page-cart observations. Reads wait for
+quiet saves and input, discard results overlapped by updates or cart/auth
+identity changes, and have a 15-second deadline. Comparisons allow checkout to
+converge; failures retain a fresh cart and visible selection for diagnosis.
+The scenario never clicks Place order, and the shared fetch guard blocks order
+requests. It rejects fuzzing, customer modes, alternate SKUs and order opt-ins.
+
+The live sandbox run completed all three stages over 215 states with no
+violations: Bank Transfer stayed selected in the UI and Commerce after switching
+from free shipping ($30 total) to flat rate ($15 shipping, $45 total), then
+changing US to MG. Bank Transfer remained eligible throughout. **No live
+payment-eligibility loss occurred**; deterministic browser fixtures cover both
+clearing/blocking an unavailable choice and detecting stale payment UI.
+No orders were attempted or placed. Trace and report:
+`.bombadil/2026-12-03T16-06-26-455Z-88884/` (ignored, local only).
+
 ## Checkout sign-in form
 
 ```sh

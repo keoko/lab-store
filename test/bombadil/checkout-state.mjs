@@ -192,7 +192,8 @@ export function backendProbe(window) {
   window.fetch = async (...args) => {
     const graphql = String(args[0]?.url || args[0]).includes('graphql');
     if (probe.blockOrders && isOrderRequest(window, args, graphql)) return blockOrder(args);
-    if (graphql && ['BombadilRejectedMethodCart', 'BombadilSignInCart'].includes(operationName(args))) {
+    if (graphql && ['BombadilRejectedMethodCart', 'BombadilSignInCart', 'BombadilPaymentCart']
+      .includes(operationName(args))) {
       return original.apply(window, args);
     }
     probe.inFlight += 1;

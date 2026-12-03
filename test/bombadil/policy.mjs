@@ -61,6 +61,7 @@ export function parseOptions(args) {
     verifyOrderData: false,
     fuzz: false,
     faults: false,
+    paymentTransitions: false,
     runTimeLimit: '45s',
     customer: 'guest',
     sku: 'ADB150',
@@ -77,6 +78,8 @@ export function parseOptions(args) {
       options.fuzz = true;
     } else if (arg === '--faults') {
       options.faults = true;
+    } else if (arg === '--payment-transitions') {
+      options.paymentTransitions = true;
     } else {
       const names = {
         '--url': 'url',
@@ -120,6 +123,11 @@ export function parseOptions(args) {
   }
   if (!['guest', 'new', 'signout', 'signin'].includes(options.customer)) {
     throw new Error('--customer must be guest, new, signout or signin.');
+  }
+  if (options.paymentTransitions && (options.scope !== 'checkout' || !options.allowCart
+    || options.allowOrder || options.verifyOrderData || options.fuzz || options.customer !== 'guest'
+    || options.sku !== 'ADB150')) {
+    throw new Error('--payment-transitions requires a single guest checkout run with --allow-cart, default SKU and no orders.');
   }
   if (['signout', 'signin'].includes(options.customer) && options.fuzz) {
     throw new Error(`--customer ${options.customer} is a single run; it does not support --fuzz.`);

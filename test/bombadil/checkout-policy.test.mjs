@@ -6,6 +6,7 @@ import {
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { isAllowedUrl, parseOptions } from './policy.mjs';
 import { signInRunProblems } from './checkout-signin-policy.mjs';
+import { paymentRunProblems, paymentTransitionProblems } from './checkout-payment-policy.mjs';
 
 const state = {
   path: '/checkout',
@@ -128,4 +129,58 @@ test('sign-in results require all three completed checks and retain failures', (
   assert.deepEqual(signInRunProblems(report), ['rejected: guest cart changed']);
   report.pending = 'success';
   assert.ok(signInRunProblems(report).includes('sign-in scenario incomplete'));
+});
+
+test('payment transitions require a single guest sandbox run and forbid orders', () => {
+  const args = ['--scope', 'checkout', '--allow-cart', '--payment-transitions'];
+  const options = parseOptions(args);
+  assert.equal(selectSpecification(options), 'checkout-payment-specification.mjs');
+  const start = new URL(buildArguments(options, '/tmp/trace.bin', selectSpecification(options)).at(-2));
+  assert.equal(start.searchParams.get('bombadil-payment-transitions'), '1');
+  [
+    ['--payment-transitions'],
+    [...args, '--fuzz'], [...args, '--allow-order'], [...args, '--customer', 'signin'],
+    [...args, '--sku', 'other'], [...args, '--scope', 'cart'],
+  ].forEach((input) => assert.throws(() => parseOptions(input), input.join(' ')));
+});
+
+test('payment transitions compare fresh eligibility and selection, including lost and disabled choices', () => {
+  const shown = { paymentMethod: 'checkmo', enabledPayments: ['checkmo'], orderReady: true };
+  const server = {
+    selected_payment_method: { code: 'checkmo' }, available_payment_methods: [{ code: 'checkmo' }],
+  };
+  assert.deepEqual(paymentTransitionProblems(shown, server, 'checkmo'), []);
+  assert.ok(paymentTransitionProblems(shown, {
+    ...server, selected_payment_method: { code: 'banktransfer' },
+  }, 'checkmo').includes('selected payment differs from Commerce'));
+  assert.ok(paymentTransitionProblems({ ...shown, enabledPayments: [] }, server, 'checkmo')
+    .includes('selected payment is disabled or hidden'));
+  assert.ok(paymentTransitionProblems({ ...shown, paymentMethod: null }, server, 'checkmo')
+    .includes('eligible payment selection was lost or replaced'));
+  const unavailable = { selected_payment_method: null, available_payment_methods: [] };
+  assert.deepEqual(paymentTransitionProblems({
+    paymentMethod: null, enabledPayments: [], orderReady: false,
+  }, unavailable, 'checkmo'), []);
+  assert.ok(paymentTransitionProblems(shown, unavailable, 'checkmo')
+    .includes('selected payment is unavailable'));
+  assert.ok(paymentTransitionProblems({ ...shown, paymentMethod: null }, unavailable, 'checkmo')
+    .includes('order is enabled without a new eligible payment selection'));
+  assert.throws(() => paymentTransitionProblems(shown, {}, 'checkmo'), /incomplete/);
+});
+
+test('payment results require all persisted transitions and retain failures', () => {
+  const report = {
+    stage: 'complete',
+    checks: {
+      selection: { differences: [] }, shipping: { differences: [] }, country: { differences: [] },
+    },
+  };
+  assert.deepEqual(paymentRunProblems(report), []);
+  assert.ok(paymentRunProblems().includes('country check missing'));
+  delete report.checks.shipping;
+  assert.ok(paymentRunProblems(report).includes('shipping check missing'));
+  report.checks.shipping = { differences: ['shipping change did not persist'] };
+  assert.deepEqual(paymentRunProblems(report), ['shipping: shipping change did not persist']);
+  report.pending = 'country';
+  assert.ok(paymentRunProblems(report).includes('payment scenario incomplete'));
 });

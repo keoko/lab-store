@@ -56,6 +56,7 @@ export function checkoutMode(window) {
   return {
     customer: ['new', 'signout', 'signin'].includes(customer) ? customer : 'guest',
     sku: /^[\w-]{1,64}$/.test(sku) ? sku : defaultCheckoutSku,
+    paymentTransitions: params.get('bombadil-payment-transitions') === '1',
   };
 }
 
