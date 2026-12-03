@@ -6,6 +6,12 @@ import { billingFromShipping, cartAddress, storedShippingAddress } from './check
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
 export const SKUS = Object.keys(fixture.items);
+// virtual1 ($25) is the sandbox's only virtual product: it never ships.
+export const VIRTUAL = new Set(SKUS.filter((sku) => fixture.items[sku].__typename === 'VirtualCartItem'));
+const physicalUnits = (lines) => lines
+  .reduce((sum, { sku, quantity }) => sum + (VIRTUAL.has(sku) ? 0 : quantity), 0);
+// An empty cart is not virtual.
+export const isVirtual = (lines) => lines.length > 0 && lines.every(({ sku }) => VIRTUAL.has(sku));
 
 // BOMBADIL-TEE, a configurable product on the ACCS sandbox: the shopper adds the parent SKU
 // with one `selected_options` value UID per option, and the cart line holds the variant.
@@ -66,7 +72,8 @@ const shippingMethodJson = (carrier, amount) => ({
 });
 const selectedMethodJson = (method) => Object.fromEntries(Object.entries(method)
   .filter(([key]) => !['available', 'error_message'].includes(key)));
-// The methods Commerce offers a cart with `quantity` items shipped to `country`.
+// The methods Commerce offers a cart with `quantity` physical items shipped to `country`. The
+// free shipping minimum counts virtual items too.
 export function shippingRates(country, quantity, subtotalWithDiscount) {
   if (quantity === 0) return [];
   const { freeshipping, flatrate } = SHIPPING;
@@ -167,7 +174,23 @@ export const lineQuantities = (minValue = 1) => gs.oneOf(
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
   'APPLY_COUPONS_TO_CART_MUTATION', 'setShippingAddressOnCart',
-  'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart']);
+  'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart', 'setBillingAddress']);
+
+// Whether a request asks for the offered methods before the selected one and, unless it is a
+// mutation (whose response always has totals collected), collects totals (the cart's or an
+// item's `prices`) before its shipping addresses. Only then does Commerce reprice a restored
+// method (see `settleShipping`).
+const repricesSelectedMethod = (query) => {
+  const shipping = query.indexOf('shipping_addresses');
+  const prices = query.search(/\bprices\s*\{/);
+  const available = query.indexOf('available_shipping_methods', shipping);
+  const selected = query.indexOf('selected_shipping_method', shipping);
+  const totalsFirst = /^\s*mutation\b/.test(query) || (prices >= 0 && prices < shipping);
+  return shipping >= 0 && totalsFirst && available >= 0 && available < selected;
+};
+
+// The error Commerce returns for a restored method it no longer offers (see `settleShipping`).
+const BROKEN_METHOD = { message: 'Internal server error', extensions: { service: 'core_saas' } };
 
 export function createCartBackend({
   maxLineQuantity = MAX_LINE_QUANTITY, holdResponses = false, customerLines = [],
@@ -246,38 +269,73 @@ export function createCartBackend({
 
   // The methods Commerce offers for the cart's shipping address and the given lines.
   const ratesFor = (cart, lines) => {
-    if (!cart.shipping) return [];
+    if (!cart.shipping || isVirtual(lines)) return [];
     const { subtotal, discount } = priced(cart.coupons[0], lines);
-    return shippingRates(cart.shipping.country_code, total(lines), cents(subtotal - discount));
+    const afterDiscount = cents(subtotal - discount);
+    return shippingRates(cart.shipping.country_code, physicalUnits(lines), afterDiscount);
   };
   // After a change to a cart with lines, Commerce drops a selected method it no longer offers;
   // it does not select it again when it comes back. An empty cart keeps its method and the
-  // method's last rate (`methodPrice`).
+  // method's last rate (`methodPrice`). A virtual cart hides its address and method and leaves
+  // them as they were (`hidden`), even if the cart is then emptied. When it ships again, both
+  // come back, and until the next change the method's amount (and the grand total) keep the
+  // rate from before (`staleAmount`). So do its prices with and without tax, unless the
+  // request reprices it (see `repricesSelectedMethod`); checkout's queries never do. If the
+  // method is no longer offered (`brokenMethod`), until the next change Commerce still reports
+  // it as selected at its old rate, but a request that reprices it gets no selected method
+  // and an internal error; the next change clears it.
   const settleShipping = (cart) => {
-    if (cart.lines.length === 0 || !cart.method) return;
+    cart.staleAmount = undefined;
+    cart.brokenMethod = false;
+    if (isVirtual(cart.lines)) cart.hidden = true;
+    if (cart.lines.length === 0 || isVirtual(cart.lines)) return;
+    const { hidden } = cart;
+    cart.hidden = false;
+    if (!cart.method) return;
     const rate = ratesFor(cart, cart.lines).find(({ carrier_code: code }) => code === cart.method);
-    if (rate) cart.methodPrice = rate.amount.value;
-    else cart.method = null;
+    if (!rate) {
+      if (hidden) Object.assign(cart, { brokenMethod: true, staleAmount: cart.methodPrice });
+      else cart.method = null;
+      return;
+    }
+    if (hidden) cart.staleAmount = cart.methodPrice;
+    cart.methodPrice = rate.amount.value;
   };
 
+  let repriced = false;
+  let brokenRead = false;
   const cartJson = (cartId, lines) => {
     const stored = carts.get(cartId);
+    if (stored.brokenMethod && repriced) brokenRead = true;
     const [coupon] = stored.coupons;
     const {
       items, subtotal, discount, discountJson,
     } = priced(coupon, lines);
+    const virtual = isVirtual(lines);
     const rates = lines.length > 0 ? ratesFor(stored, lines) : [];
     // An empty cart shows its selected method at no cost, though its prices with and without
     // tax stay at the last rate.
-    const selected = stored.method && (lines.length === 0
+    const offered = rates.find(({ carrier_code: code }) => code === stored.method);
+    const selected = stored.method && !virtual && (lines.length === 0
       ? {
         ...shippingMethodJson(stored.method, stored.methodPrice),
         amount: money(0),
       }
-      : rates.find(({ carrier_code: code }) => code === stored.method));
+      : (stored.brokenMethod && !repriced && shippingMethodJson(stored.method, stored.staleAmount))
+      || (!stored.brokenMethod && offered && {
+        ...offered,
+        ...(stored.staleAmount !== undefined && {
+          amount: money(stored.staleAmount),
+          ...(!repriced && {
+            price_excl_tax: money(stored.staleAmount),
+            price_incl_tax: money(stored.staleAmount),
+          }),
+        }),
+      }));
     const shippingAmount = selected ? selected.amount.value : 0;
     const cart = structuredClone(fixture.cart);
     cart.id = cartId;
+    cart.is_virtual = virtual;
     cart.itemsV2.items = items;
     cart.itemsV2.total_count = items.length;
     cart.total_quantity = total(lines);
@@ -290,11 +348,11 @@ export function createCartBackend({
     cart.applied_coupons = coupon ? [{ code: coupon }] : null;
     Object.assign(cart, {
       email: null,
-      billing_address: stored.billing && cartAddress(stored.billing),
+      billing_address: stored.billing ? cartAddress(stored.billing) : null,
       available_payment_methods: [],
       selected_payment_method: { code: '', title: '', purchase_order_number: null },
     });
-    cart.shipping_addresses = stored.shipping ? [{
+    cart.shipping_addresses = stored.shipping && !virtual ? [{
       ...cartAddress(stored.shipping),
       same_as_billing: false,
       available_shipping_methods: rates,
@@ -477,24 +535,38 @@ export function createCartBackend({
       const field = 'setShippingAddressesOnCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
+      if (isVirtual(cart.lines)) return failure(field, 'Shipping address is not allowed on cart: cart contains no items for shipment.', 'graphql-no-such-entity');
       cart.shipping = storedShippingAddress(address, cart.shipping);
       settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
     // Checkout's save when billing is the shipping address: the billing field runs even when
-    // the shipping field fails after saving.
+    // the shipping field fails. On a virtual cart the shipping field fails, and the billing
+    // field copies the address hidden since the cart became virtual, if there is one.
     setShippingAddressOnCartAndUseAsBilling: (variables) => {
       const shipping = resolvers.setShippingAddressOnCart(variables);
       const { cart } = cartForUser(variables.cartId, 'setBillingAddressOnCart');
-      if (!cart?.shipping) return shipping;
-      cart.billing = billingFromShipping(cart.shipping);
+      const billing = cart?.shipping
+        ? resolvers.setBillingAddress({ ...variables, billingAddress: { same_as_shipping: true } })
+        : { data: { setBillingAddressOnCart: null } };
       return {
         ...shipping,
-        data: {
-          setShippingAddressesOnCart: shipping.data.setShippingAddressesOnCart,
-          setBillingAddressOnCart: { cart: cartJson(variables.cartId, cart.lines) },
-        },
+        data: { ...billing.data, ...shipping.data },
+        committed: Boolean(shipping.committed || billing.committed),
       };
+    },
+    // Only addresses Commerce accepts are modeled here; checkout-harness.mjs models the rest.
+    setBillingAddress: ({ cartId, billingAddress }) => {
+      const field = 'setBillingAddressOnCart';
+      const { cart, error } = cartForUser(cartId, field);
+      if (error) return error;
+      if (billingAddress.same_as_shipping) {
+        if (!cart.shipping) return failure(field, 'Could not use the "same_as_shipping" option, because the shipping address has not been set.', 'graphql-input');
+        cart.billing = billingFromShipping(cart.shipping);
+      } else {
+        cart.billing = storedShippingAddress(billingAddress.address);
+      }
+      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
     // A method Commerce doesn't offer fails, and clears the one selected before.
     setShippingMethodsOnCart: ({ cartId, shippingMethods }) => {
@@ -506,6 +578,10 @@ export function createCartBackend({
       if (error) return error;
       if (cart.lines.length === 0) return invalid("The shipping method can't be set for an empty cart. Add an item to cart and try again.");
       if (!cart.shipping) return invalid('The shipping address is missing. Set the address and try again.');
+      // A virtual cart accepts any method and keeps the one hidden with its address.
+      if (isVirtual(cart.lines)) {
+        return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+      }
       const [{ carrier_code: carrier, method_code: method }] = shippingMethods;
       if (!ratesFor(cart, cart.lines).some(({ carrier_code: c, method_code: m }) => c === carrier
         && m === method)) {
@@ -527,6 +603,8 @@ export function createCartBackend({
       : { query: new URL(url).searchParams.get('query') };
     const operation = query.match(/(?:mutation|query)\s+(\w+)/)?.[1];
     const resolver = resolvers[operation];
+    repriced = repricesSelectedMethod(query);
+    brokenRead = false;
     if (!resolver) return Promise.reject(new Error(`Unexpected GraphQL operation: ${operation}`));
     const tracked = CHANGES.has(operation);
     const fault = tracked ? (backend.faults.shift() ?? 'none') : 'none';
@@ -535,9 +613,11 @@ export function createCartBackend({
     };
     if (tracked) backend.requests.push(request);
     if (fault === 'network-before-commit') return Promise.reject(new TypeError('Failed to fetch'));
-    const {
-      data, graphqlErrors, committed = false, errors = [],
-    } = resolver(variables);
+    const result = resolver(variables);
+    const { data, committed = false, errors = [] } = result;
+    const graphqlErrors = brokenRead && query.includes('selected_shipping_method')
+      ? [...(result.graphqlErrors ?? []), BROKEN_METHOD]
+      : result.graphqlErrors;
     Object.assign(request, { committed, errors });
     if (fault === 'network-after-commit') return Promise.reject(new TypeError('Failed to fetch'));
     const body = JSON.stringify({ data, ...(graphqlErrors && { errors: graphqlErrors }) });
@@ -547,8 +627,10 @@ export function createCartBackend({
   };
 
   // The shopper's cart as Commerce would return it now.
+  // As a query that doesn't reprice the selected method, as checkout's, would see it.
   backend.cartJson = () => {
     const cartId = backend.signedIn ? 'customer-cart' : backend.guestCartId;
+    repriced = false;
     return cartJson(cartId, carts.get(cartId).lines);
   };
   // Delivers the held response at `index` (in send order).

@@ -1,6 +1,7 @@
 // Checks the shipping methods of the in-memory cart backend against the ACCS sandbox: the same
-// random sequence of cart changes, shipping addresses and method selections goes to both, and
-// the methods offered, the method selected and the grand total must agree.
+// random sequence of cart changes, shipping and billing addresses and method selections goes to
+// both, and whether the cart is virtual, the methods offered, the method selected, the billing
+// address and the grand total must agree.
 //   HEGEL_SANDBOX=1 node --test test/hegel/shipping-model.test.mjs
 // Each test case uses a fresh guest cart; no orders are placed.
 import assert from 'node:assert/strict';
@@ -8,7 +9,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, SHIPPING, SKUS, createCartBackend, lineQuantities, salableOptions,
+  CONFIGURABLE, SHIPPING, SKUS, VIRTUAL, createCartBackend, lineQuantities, salableOptions,
 } from './cart-harness.mjs';
 import {
   COUNTRIES, acceptedAddressIn, acceptedAddressInput, mutationAddress,
@@ -26,13 +27,18 @@ const settings = {
 const PRICE = 'currency value';
 const METHOD = `carrier_code carrier_title method_code method_title amount { ${PRICE} }
   price_excl_tax { ${PRICE} } price_incl_tax { ${PRICE} }`;
-const CART_FIELDS = `prices { grand_total { value } }
+const CART_FIELDS = `is_virtual prices { grand_total { value } }
+  billing_address { city country { code } }
   shipping_addresses {
     country { code }
     available_shipping_methods { ${METHOD} available error_message }
     selected_shipping_method { ${METHOD} }
   }`;
 const CART = `cart { ${CART_FIELDS} }`;
+// Responses collect totals first, so Commerce reprices a restored method; stored carts are read
+// with shipping first, as checkout reads them, so it doesn't.
+const STORED_FIELDS = CART_FIELDS.replace(/^is_virtual prices \{ grand_total \{ value \} \}\n/, 'is_virtual\n')
+  .concat(' prices { grand_total { value } }');
 const MUTATIONS = {
   ADD: ['addProductsToCart', 'ADD_PRODUCTS_TO_CART_MUTATION', `mutation ($cartId: String!, $cartItems: [CartItemInput!]!) {
     addProductsToCart(cartId: $cartId, cartItems: $cartItems) { ${CART} } }`],
@@ -42,13 +48,22 @@ const MUTATIONS = {
     applyCouponsToCart(input: { cart_id: $cartId, coupon_codes: $couponCodes, type: $type }) { ${CART} } }`],
   ADDRESS: ['setShippingAddressesOnCart', 'setShippingAddressOnCart', `mutation ($cartId: String!, $shippingAddress: ShippingAddressInput!) {
     setShippingAddressesOnCart(input: { cart_id: $cartId, shipping_addresses: [$shippingAddress] }) { ${CART} } }`],
+  BILLING: ['setBillingAddressOnCart', 'setBillingAddress', `mutation ($cartId: String!, $billingAddress: BillingAddressInput!) {
+    setBillingAddressOnCart(input: { cart_id: $cartId, billing_address: $billingAddress }) { ${CART} } }`],
+  // Checkout's save with "bill to shipping address" on: both fields in one request.
+  SHIP_AND_BILL: ['setBillingAddressOnCart', 'setShippingAddressOnCartAndUseAsBilling', `mutation ($cartId: String!, $shippingAddress: ShippingAddressInput!) {
+    setShippingAddressesOnCart(input: { cart_id: $cartId, shipping_addresses: [$shippingAddress] }) { ${CART} }
+    setBillingAddressOnCart(input: { cart_id: $cartId, billing_address: { same_as_shipping: true } }) { ${CART} } }`],
   METHODS: ['setShippingMethodsOnCart', 'setShippingMethodsOnCart', `mutation ($cartId: String!, $shippingMethods: [ShippingMethodInput!]!) {
     setShippingMethodsOnCart(input: { cart_id: $cartId, shipping_methods: $shippingMethods }) { ${CART} } }`],
 };
 
 // Shipping as shoppers see it: where to, which methods at what price, which one is chosen.
 const shippingOf = (cart) => cart && {
+  virtual: cart.is_virtual,
   grandTotal: cart.prices.grand_total.value,
+  billing: cart.billing_address
+    && { country: cart.billing_address.country.code, city: cart.billing_address.city },
   addresses: cart.shipping_addresses.map((address) => ({
     country: address.country.code,
     available: address.available_shipping_methods,
@@ -66,7 +81,11 @@ function sides() {
   const model = {
     send: async (operation, variables) => (await backend.fetch('https://commerce.test/graphql', {
       method: 'POST',
-      body: JSON.stringify({ query: `mutation ${MUTATIONS[operation][1]}`, variables: { ...variables, cartId: 'cart-1' } }),
+      body: JSON.stringify({
+        // The sandbox's query, named for the model's resolver; its field order matters.
+        query: MUTATIONS[operation][2].replace(/^mutation/, `mutation ${MUTATIONS[operation][1]}`),
+        variables: { ...variables, cartId: 'cart-1' },
+      }),
     })).json(),
     uids: async () => Object.fromEntries(backend.carts.get('cart-1').lines
       .map(({ sku, uid }) => [sku, uid])),
@@ -79,7 +98,7 @@ function sides() {
     uids: async () => Object.fromEntries((await storedCart(sandbox.cartId)).itemsV2.items
       .map((item) => [lineSku(item), item.uid])),
     stored: async () => shippingOf((await gql(
-      `query ($cartId: String!) { cart(cart_id: $cartId) { ${CART_FIELDS} } }`,
+      `query ($cartId: String!) { cart(cart_id: $cartId) { ${STORED_FIELDS} } }`,
       { cartId: sandbox.cartId },
     )).data.cart),
   };
@@ -120,7 +139,15 @@ const rules = {
   },
   setAddress: async (tc, state) => {
     const address = mutationAddress(tc.draw(acceptedAddressInput, 'address'));
-    await state.compare('ADDRESS', () => ({ shippingAddress: { address } }));
+    const operation = tc.draw(gs.sampledFrom(['ADDRESS', 'SHIP_AND_BILL']), 'with billing');
+    await state.compare(operation, () => ({ shippingAddress: { address } }));
+  },
+  // A billing address of its own, or a copy of the shipping address.
+  setBilling: async (tc, state) => {
+    const billingAddress = tc.draw(gs.booleans(), 'same as shipping')
+      ? { same_as_shipping: true }
+      : { address: mutationAddress(tc.draw(acceptedAddressInput, 'billing')) };
+    await state.compare('BILLING', () => ({ billingAddress }));
   },
   // Usually one method, as the drop-in sends; Commerce rejects none or several.
   setMethods: async (tc, state) => {
@@ -202,5 +229,35 @@ test('sandbox: free shipping is dropped like Commerce drops it', { skip }, async
     if (change === 'flatrate') await state.compare('METHODS', () => ({ shippingMethods: [{ carrier_code: 'flatrate', method_code: 'flatrate' }] }));
     const sku = tc.draw(gs.sampledFrom(SKUS), 'add back');
     await state.compare('ADD', () => ({ cartItems: [{ sku, quantity: 1 }] }));
+  }, settings);
+});
+
+// Random sequences rarely remove every item that ships while keeping a virtual one. This fills a
+// cart with both kinds, ships it and picks a method, removes the items that ship, makes random
+// changes and adds an item back.
+test('sandbox: a virtual cart hides and restores shipping like Commerce', { skip }, async () => {
+  await hegel.testAsync(async (tc) => {
+    const state = await newComparison();
+    const [virtualSku] = VIRTUAL;
+    const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
+    const cartItems = [virtualSku, ...physical].map((sku) => ({
+      sku, quantity: tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), sku),
+    })).filter(({ quantity }) => quantity > 0);
+    tc.assume(cartItems.some(({ sku }) => sku === virtualSku)
+      && cartItems.some(({ sku }) => sku !== virtualSku));
+    await state.compare('ADD', () => ({ cartItems }));
+    await rules.setAddress(tc, state);
+    await rules.setMethods(tc, state);
+    await state.compare('UPDATE', async (side) => {
+      const uids = await side.uids();
+      return {
+        cartItems: physical.filter((sku) => uids[sku])
+          .map((sku) => ({ cart_item_uid: uids[sku], quantity: 0 })),
+      };
+    });
+    await hegel.stateful.runAsync(tc, { rules }, state, { stepCount: 3 });
+    const sku = tc.draw(gs.sampledFrom(physical), 'add back');
+    const quantity = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity');
+    await state.compare('ADD', () => ({ cartItems: [{ sku, quantity }] }));
   }, settings);
 });

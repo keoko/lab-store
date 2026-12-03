@@ -27,19 +27,21 @@ export async function createGuestCart() {
 // The cart as Commerce stores it, read independently of any drop-in.
 const METHOD = `carrier_code carrier_title method_code method_title amount { value }
   price_excl_tax { value } price_incl_tax { value }`;
+// Shipping comes before any prices, so a restored shipping method reads as checkout sees it
+// (see `repricesSelectedMethod` in cart-harness.mjs).
 export async function storedCart(cartId) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
-    total_quantity
-    itemsV2 { items {
-      uid quantity product { sku } prices { row_total { value } }
-      ... on ConfigurableCartItem { configured_variant { sku } }
-    } }
-    prices { subtotal_excluding_tax { value } grand_total { value } }
+    total_quantity is_virtual
     shipping_addresses {
       firstname street city country { code }
       available_shipping_methods { ${METHOD} }
       selected_shipping_method { ${METHOD} }
     }
+    itemsV2 { items {
+      uid quantity product { sku } prices { row_total { value } }
+      ... on ConfigurableCartItem { configured_variant { sku } }
+    } }
+    prices { subtotal_excluding_tax { value } grand_total { value } }
     billing_address { firstname street city country { code } }
   } }`, { cartId });
   if (errors) throw new Error(errors.map(({ message }) => message).join('; '));

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, COUPONS, SHIPPING, SKUS, cartFromModel, createCartBackend, pricesFromModel,
+  CONFIGURABLE, COUPONS, SHIPPING, SKUS, VIRTUAL, cartFromModel, createCartBackend, pricesFromModel,
   salableOptions,
 } from './cart-harness.mjs';
 import { acceptedAddressIn, acceptedAddressInput, savesWithError } from './checkout-harness.mjs';
@@ -39,10 +39,10 @@ const ADDRESSES = {
 
 // Half the addresses are in a country with free shipping, so both rate tables are reached.
 // Addresses Commerce saves and then fails on are known gaps with their own tests.
-const shippingAddress = gs.oneOf(
-  acceptedAddressIn(gs.sampledFrom(SHIPPING.freeshipping.countries)),
-  acceptedAddressInput,
-).filter((input) => !savesWithError(input));
+const freeShippingAddress = acceptedAddressIn(gs.sampledFrom(SHIPPING.freeshipping.countries))
+  .filter((input) => !savesWithError(input));
+const shippingAddress = gs.oneOf(freeShippingAddress, acceptedAddressInput)
+  .filter((input) => !savesWithError(input));
 
 // Shipping as checkout shows it and as Commerce stores it: country, the offered methods, and
 // the selected method, each with its titles, amount and prices with and without tax.
@@ -83,11 +83,23 @@ const shippingFromCommerce = (cart) => {
   };
 };
 
+const billingFromCheckout = (cart) => {
+  const address = cart?.billingAddress;
+  return address ? { country: address.country.code, city: address.city } : null;
+};
+const billingFromCommerce = (cart) => {
+  const address = cart.billing_address;
+  return address ? { country: address.country.code, city: address.city } : null;
+};
+
 async function settledCheck({ commerceCart, page }) {
   const stored = await commerceCart();
+  const checkout = page.checkoutCart();
   assert.deepEqual(cartFromModel(page.publishedCart()), cartFromSandbox(stored), 'the cart matches Commerce');
-  assert.equal(page.checkoutCart()?.isEmpty ?? true, stored.total_quantity === 0, 'checkout knows whether the cart is empty');
-  assert.deepEqual(shippingFromCheckout(page.checkoutCart()), shippingFromCommerce(stored), 'checkout shows the Commerce shipping address, rates and method');
+  assert.equal(checkout?.isEmpty ?? true, stored.total_quantity === 0, 'checkout knows whether the cart is empty');
+  assert.equal(checkout?.isVirtual ?? false, stored.is_virtual, 'checkout knows whether the cart is virtual');
+  assert.deepEqual(billingFromCheckout(checkout), billingFromCommerce(stored), 'checkout shows the Commerce billing address');
+  assert.deepEqual(shippingFromCheckout(checkout), shippingFromCommerce(stored), 'checkout shows the Commerce shipping address, rates and method');
   assert.equal(pricesFromModel(page.publishedCart()).grandTotal, stored.prices.grand_total.value, 'the cart total includes the Commerce shipping rate');
 }
 
@@ -139,11 +151,21 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
     },
     // Without bill to shipping, checkout saves the shipping address alone.
     toggleBillToShipping: (tc, state) => {
-      state.page.setBillToShipping(tc.draw(gs.booleans(), 'billToShipping'));
+      state.billToShipping = tc.draw(gs.booleans(), 'billToShipping');
+      state.page.setBillToShipping(state.billToShipping);
     },
+    // Saving with bill to shipping on a virtual cart is a known gap with its own test below.
     setShippingAddress: (tc, state) => {
+      if (state.page.checkoutCart()?.isVirtual && state.billToShipping) return undefined;
       const address = tc.draw(shippingAddress, 'address');
       return run(state, `setShippingAddress(${address.countryCode})`, () => state.page.setShippingAddress(address));
+    },
+    // A virtual cart has no shipping address, so checkout asks for billing alone.
+    setBillingAddress: (tc, state) => {
+      const input = tc.draw(gs.booleans(), 'same as shipping')
+        ? { sameAsShipping: true }
+        : { address: tc.draw(acceptedAddressInput.filter((address) => !savesWithError(address)), 'billing') };
+      return run(state, `setBillingAddress(${input.address?.countryCode ?? 'same as shipping'})`, () => state.page.setBillingAddress(input));
     },
     // The shopper picks one of the methods checkout shows. With `anyMethod`, any configured
     // method may be sent, as from a stale page; Commerce rejects one it doesn't offer.
@@ -232,6 +254,38 @@ async function runFreeShippingDrop(newPage, testSettings) {
   }, testSettings);
 }
 
+// Random sequences rarely remove every item that ships while keeping a virtual one. This fills
+// a cart with both kinds, may ship it and pick a method, removes the items that ship, makes
+// random changes (billing, shipping, coupons, adds) and adds an item that ships back.
+async function runVirtualCart(newPage, testSettings) {
+  await hegel.testAsync(async (tc) => {
+    const state = { ...await newPage(), pending: [] };
+    state.page = await loadCartAndCheckout(state.transport);
+    await settle(state);
+    const page = machine();
+    const [virtualSku] = VIRTUAL;
+    const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
+    const quantity = (label) => tc.draw(gs.integers({ minValue: 1, maxValue: MAX_DRAWN }), label);
+    const shipped = tc.draw(gs.arrays(gs.sampledFrom(physical), { maxSize: 2, unique: true }), 'shipped');
+    const cartItems = [virtualSku, ...shipped].map((sku) => ({ sku, quantity: quantity(sku) }));
+    page.rules.toggleBillToShipping(tc, state);
+    await run(state, 'fill the cart', () => state.page.addProductsToCart(cartItems));
+    if (shipped.length > 0 && tc.draw(gs.booleans(), 'ship first')) {
+      await page.rules.setShippingAddress(tc, state);
+      await page.rules.setShippingMethod(tc, state);
+    }
+    const lines = state.page.publishedCart().items.filter(({ sku }) => !VIRTUAL.has(sku))
+      .map(({ uid }) => ({ uid, quantity: 0 }));
+    if (lines.length > 0) await run(state, 'remove the items that ship', () => state.page.updateProductsFromCart(lines));
+    await settledCheck(state);
+    await hegel.stateful.runAsync(tc, page, state, { stepCount: 4 });
+    const sku = tc.draw(gs.sampledFrom(physical), 'ship again');
+    await run(state, `addProductsToCart(${sku})`, () => state.page.addProductsToCart([{ sku, quantity: quantity('quantity') }]));
+    await settle(state);
+    await settledCheck(state);
+  }, testSettings);
+}
+
 const property = 'cart and checkout match Commerce after cart, coupon, address and shipping method changes';
 test(property, async () => {
   await runPageProperty(modelPage, settings);
@@ -239,6 +293,100 @@ test(property, async () => {
 
 test(`sandbox: ${property}`, { skip }, async () => {
   await runPageProperty(sandboxPage, sandboxSettings, { clearCoupons: false });
+});
+
+// Commerce rejects a shipping address on a virtual cart, but with bill to shipping on, the same
+// request copies the address hidden since the cart became virtual into billing. The drop-in
+// rejects the call and publishes nothing, so checkout doesn't show the new billing address.
+async function runVirtualBillToShipping(newPage, testSettings) {
+  await hegel.testAsync(async (tc) => {
+    const state = { ...await newPage(), pending: [] };
+    state.page = await loadCartAndCheckout(state.transport);
+    await settle(state);
+    const { rules } = machine();
+    const [virtualSku] = VIRTUAL;
+    const sku = tc.draw(gs.sampledFrom(SKUS.filter((candidate) => !VIRTUAL.has(candidate))), 'sku');
+    state.page.setBillToShipping(false);
+    await run(state, 'fill the cart', () => state.page.addProductsToCart([{ sku: virtualSku, quantity: 1 }, { sku, quantity: 1 }]));
+    await rules.setShippingAddress(tc, state);
+    const { uid } = state.page.publishedCart().items.find((line) => line.sku === sku);
+    await run(state, `remove ${sku}`, () => state.page.updateProductsFromCart([{ uid, quantity: 0 }]));
+    state.page.setBillToShipping(true);
+    const address = tc.draw(shippingAddress, 'new address');
+    await run(state, 'setShippingAddress on the virtual cart', () => state.page.setShippingAddress(address));
+    await settledCheck(state);
+  }, testSettings);
+}
+
+const virtualBilling = 'checkout shows the billing address Commerce saves when it rejects shipping on a virtual cart';
+test(`known gap (virtual bill to shipping): ${virtualBilling}`, async () => {
+  await knownGap(
+    () => runVirtualBillToShipping(modelPage, unshrunk),
+    /^checkout shows the Commerce billing address$/,
+  );
+});
+
+test(`sandbox: ${virtualBilling}`, { skip, todo: 'known drop-in gap: a rejected bill-to-shipping save is not reconciled' }, async () => {
+  await runVirtualBillToShipping(sandboxPage, { ...sandboxSettings, phases: unshrunk.phases });
+});
+
+// When a cart ships again, Commerce restores the method selected before it became virtual,
+// even one it no longer offers (see `settleShipping` in cart-harness.mjs). Random sequences
+// rarely get there: this ships to a free shipping country, selects free shipping, makes the
+// cart virtual, applies a coupon or empties it (the virtual item alone keeps free shipping),
+// ships again, and makes one more change.
+async function runRestoredMethod(newPage, testSettings) {
+  await hegel.testAsync(async (tc) => {
+    const state = { ...await newPage(), pending: [] };
+    state.page = await loadCartAndCheckout(state.transport);
+    await settle(state);
+    const { rules } = machine();
+    const [virtualSku] = VIRTUAL;
+    const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
+    const quantity = (label) => tc.draw(gs.integers({ minValue: 1, maxValue: MAX_DRAWN }), label);
+    const sku = tc.draw(gs.sampledFrom(physical), 'sku');
+    await run(state, 'fill the cart', () => state.page.addProductsToCart([
+      { sku: virtualSku, quantity: quantity(virtualSku) }, { sku, quantity: quantity(sku) },
+    ]));
+    const address = tc.draw(freeShippingAddress, 'address');
+    await run(state, 'setShippingAddress', () => state.page.setShippingAddress(address));
+    await run(state, 'setShippingMethods(freeshipping)', () => state.page.setShippingMethods([
+      { carrierCode: 'freeshipping', methodCode: 'freeshipping' },
+    ]));
+    const { uid } = state.page.publishedCart().items.find((line) => line.sku === sku);
+    await run(state, `remove ${sku}`, () => state.page.updateProductsFromCart([{ uid, quantity: 0 }]));
+    const change = tc.draw(gs.sampledFrom(['coupon', 'empty']), 'change');
+    if (change === 'coupon') await rules.applyCoupons(tc, state);
+    if (change === 'empty') {
+      const { items } = state.page.publishedCart();
+      const lines = items.map((line) => ({ uid: line.uid, quantity: 0 }));
+      await run(state, 'empty the cart', () => state.page.updateProductsFromCart(lines));
+    }
+    const back = tc.draw(gs.sampledFrom(physical), 'ship again');
+    await run(state, `addProductsToCart(${back})`, () => state.page.addProductsToCart([{ sku: back, quantity: quantity('quantity') }]));
+    await settle(state);
+    await settledCheck(state);
+    await rules.add(tc, state);
+    await settledCheck(state);
+  }, testSettings);
+}
+
+const restoredMethod = 'checkout follows Commerce when a cart ships again with a method no longer offered';
+test(restoredMethod, async () => {
+  await runRestoredMethod(modelPage, settings);
+});
+
+test(`sandbox: ${restoredMethod}`, { skip }, async () => {
+  await runRestoredMethod(sandboxPage, sandboxSettings);
+});
+
+const virtualCart = 'checkout follows Commerce as the cart becomes virtual and ships again';
+test(virtualCart, async () => {
+  await runVirtualCart(modelPage, settings);
+});
+
+test(`sandbox: ${virtualCart}`, { skip }, async () => {
+  await runVirtualCart(sandboxPage, sandboxSettings);
 });
 
 const drop = 'checkout shows free shipping dropped as Commerce drops it';

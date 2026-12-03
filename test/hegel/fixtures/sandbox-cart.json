@@ -518,6 +518,105 @@
       "gift_message": null,
       "gift_wrapping": null,
       "customizable_options": []
+    },
+    "virtual1": {
+      "__typename": "VirtualCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 25,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "virtual1",
+        "sku": "virtual1",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": false,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1796264583/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg",
+          "label": "virtual1"
+        },
+        "url_key": "virtual1",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      }
     }
   },
   "storeConfig": {

@@ -35,7 +35,8 @@ const blank = (value) => /^[ \t\n\r\v\f]*$/.test(value ?? '');
 const phpTrim = (value) => value.replace(/^[ \t\n\r\0\v]+|[ \t\n\r\0\v]+$/g, '');
 // Commerce stores the street as its lines joined by newlines and trimmed.
 const streetLines = (lines) => phpTrim(lines.join('\n')).split('\n');
-const blankStreet = (lines) => !phpTrim(lines.join('\n'));
+// Commerce requires the first stored line, blank by the wider whitespace set (form feeds too).
+const blankStreet = (lines) => blank(streetLines(lines)[0]);
 export const STREET_LINES = 2;
 const regionJson = ({ id, code, name }) => ({ code, label: name, region_id: id });
 
