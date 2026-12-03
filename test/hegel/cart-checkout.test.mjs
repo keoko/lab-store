@@ -3,7 +3,7 @@
 //   HEGEL_SANDBOX=1 node --test test/hegel/cart-checkout.test.mjs
 // Each sandbox test case uses a fresh guest cart; no orders are placed.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
@@ -17,7 +17,7 @@ import { deliverEvents } from './dropin-realm.mjs';
 import { detects, knownGap } from './known-gap.mjs';
 import { loadCartAndCheckout, settle, tick } from './page-harness.mjs';
 import {
-  cartFromSandbox, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
+  cartFromSandbox, createCustomer, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
 } from './sandbox.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
@@ -108,9 +108,11 @@ const billingFromCheckout = (cart) => (cart?.billingAddress
 const billingFromCommerce = (cart) => (cart.billing_address
   ? addressFromCommerce(cart.billing_address) : null);
 
-async function settledCheck({ commerceCart, page }) {
+async function settledCheck({ commerceCart, page, signedIn }) {
   const stored = await commerceCart();
   const checkout = page.checkoutCart();
+  assert.equal(checkout?.isGuest ?? !signedIn, !signedIn, 'checkout knows whether the shopper is signed in');
+  assert.equal(checkout?.email ?? null, stored.email, 'checkout shows the Commerce cart email');
   assert.deepEqual(cartFromModel(page.publishedCart()), cartFromSandbox(stored), 'the cart matches Commerce');
   assert.equal(checkout?.isEmpty ?? true, stored.total_quantity === 0, 'checkout knows whether the cart is empty');
   assert.equal(checkout?.isVirtual ?? false, stored.is_virtual, 'checkout knows whether the cart is virtual');
@@ -205,15 +207,36 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
   return { rules };
 }
 
-const modelPage = () => {
-  const transport = Object.assign(createCartBackend(), { cartId: 'cart-1', tickMs: 0 });
+const modelPage = ({ signedIn }) => {
+  const transport = Object.assign(createCartBackend({ signedIn }), {
+    cartId: signedIn ? 'customer-cart' : 'cart-1', tickMs: 0,
+  });
   return { transport, commerceCart: async () => transport.cartJson() };
 };
-const sandboxPage = async () => {
+// Signed-in pages use a throwaway customer each, deleted when the file's tests end.
+const customers = [];
+after(() => Promise.all(customers.map((customer) => customer.remove())));
+const sandboxPage = async ({ signedIn }) => {
   const transport = sandboxFetch();
-  transport.cartId = await createGuestCart();
-  return { transport, commerceCart: () => storedCart(transport.cartId) };
+  if (!signedIn) {
+    transport.cartId = await createGuestCart();
+    return { transport, commerceCart: () => storedCart(transport.cartId) };
+  }
+  const customer = await createCustomer();
+  customers.push(customer);
+  transport.token = customer.token;
+  transport.cartId = (await customer.cart()).id;
+  return { transport, commerceCart: () => storedCart(transport.cartId, customer) };
 };
+
+// Half the pages load signed in, on the customer's cart; the rest on a guest cart.
+async function openPage(tc, newPage, options = {}) {
+  const signedIn = tc.draw(gs.booleans(), 'signed in');
+  const state = { ...await newPage({ signedIn }), signedIn, pending: [] };
+  state.page = await loadCartAndCheckout(state.transport, { ...options, signedIn });
+  await settle(state);
+  return state;
+}
 
 // Random reordering rarely produces the one order that exposes the stale-refresh gap below,
 // and a later cart refresh hides cart-side reordering on this page, so this property runs
@@ -222,9 +245,7 @@ async function runPageProperty(newPage, testSettings, {
   mutate, anyMethod, clearCoupons,
 } = {}) {
   await hegel.testAsync(async (tc) => {
-    const state = { ...await newPage(), pending: [] };
-    state.page = await loadCartAndCheckout(state.transport, { mutate });
-    await settle(state);
+    const state = await openPage(tc, newPage, { mutate });
     // Methods are only offered to a cart with items and a shipping address, so each case
     // starts with both.
     const page = machine({ anyMethod, clearCoupons });
@@ -242,9 +263,7 @@ async function runPageProperty(newPage, testSettings, {
 // may take it away (emptying the cart among them), and adds an item back.
 async function runFreeShippingDrop(newPage, testSettings) {
   await hegel.testAsync(async (tc) => {
-    const state = { ...await newPage(), pending: [] };
-    state.page = await loadCartAndCheckout(state.transport);
-    await settle(state);
+    const state = await openPage(tc, newPage);
     const { rules } = machine();
     const cartItems = SKUS.map((sku) => {
       const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: MAX_DRAWN }), sku);
@@ -277,9 +296,7 @@ async function runFreeShippingDrop(newPage, testSettings) {
 // random changes (billing, shipping, coupons, adds) and adds an item that ships back.
 async function runVirtualCart(newPage, testSettings) {
   await hegel.testAsync(async (tc) => {
-    const state = { ...await newPage(), pending: [] };
-    state.page = await loadCartAndCheckout(state.transport);
-    await settle(state);
+    const state = await openPage(tc, newPage);
     const page = machine();
     const [virtualSku] = VIRTUAL;
     const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
@@ -318,9 +335,7 @@ test(`sandbox: ${property}`, { skip }, async () => {
 // rejects the call and publishes nothing, so checkout doesn't show the new billing address.
 async function runVirtualBillToShipping(newPage, testSettings) {
   await hegel.testAsync(async (tc) => {
-    const state = { ...await newPage(), pending: [] };
-    state.page = await loadCartAndCheckout(state.transport);
-    await settle(state);
+    const state = await openPage(tc, newPage);
     const { rules } = machine();
     const [virtualSku] = VIRTUAL;
     const sku = tc.draw(gs.sampledFrom(SKUS.filter((candidate) => !VIRTUAL.has(candidate))), 'sku');
@@ -360,9 +375,7 @@ test(`sandbox: ${virtualBilling}`, { skip, todo: 'known drop-in gap: a rejected 
 async function runRestoredMethod(newPage, testSettings) {
   let restored = 0;
   await hegel.testAsync(async (tc) => {
-    const state = { ...await newPage(), pending: [] };
-    state.page = await loadCartAndCheckout(state.transport);
-    await settle(state);
+    const state = await openPage(tc, newPage);
     const { rules } = machine();
     const [virtualSku] = VIRTUAL;
     const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));

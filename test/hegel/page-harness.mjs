@@ -2,8 +2,10 @@ import { deliverEvents, loadDropin } from './dropin-realm.mjs';
 
 // Loads the cart and checkout drop-ins into one realm, so they share the event bus as on the
 // checkout page. `transport` is a sandbox fetch or a cart model backend; `mutate` may seed a
-// fault into a drop-in's source.
-export async function loadCartAndCheckout(transport, { mutate } = {}) {
+// fault into a drop-in's source. With `signedIn`, the page loads as for a signed-in shopper:
+// the cart cookie holds the customer cart and the auth drop-in announces the sign-in, so both
+// drop-ins read the customer cart.
+export async function loadCartAndCheckout(transport, { mutate, signedIn = false } = {}) {
   const page = { sent: 0 };
   const fetch = (...args) => {
     page.sent += 1;
@@ -18,7 +20,8 @@ export async function loadCartAndCheckout(transport, { mutate } = {}) {
   await checkout.initialize.init({});
   checkout.initialize.listeners(checkout.config.getConfig());
   cart.s.cartId = transport.cartId;
-  events.emit('cart/initialized', await cart.refreshCart());
+  if (signedIn) events.emit('authenticated', true);
+  else events.emit('cart/initialized', await cart.refreshCart());
   return Object.assign(page, {
     addProductsToCart: cart.addProductsToCart,
     updateProductsFromCart: cart.updateProductsFromCart,

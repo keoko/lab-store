@@ -169,7 +169,9 @@ export const lineQuantities = (minValue = 1) => gs.oneOf(
 //   fails, yet its response cart shows the items before the failing one as requested;
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
-//   the guest cart, as Commerce's GetCartForUser and mergeCarts do;
+//   the guest cart, as Commerce's GetCartForUser and mergeCarts do. A customer cart's email
+//   is the customer's; a guest cart has none until one is set. Addresses saved on a customer
+//   cart stay out of the address book;
 // - a configurable product's variant is chosen by its parent SKU and `selected_options`, and
 //   each variant is its own cart line. An add without one value per option, or of an
 //   out-of-stock variant, is a `user_errors` entry.
@@ -191,11 +193,14 @@ const repricesSelectedMethod = (query) => {
   return shipping >= 0 && totalsFirst && available >= 0 && available < selected;
 };
 
+export const CUSTOMER_EMAIL = 'shopper@example.com';
+
 // The error Commerce returns for a restored method it no longer offers (see `settleShipping`).
 const BROKEN_METHOD = { message: 'Internal server error', extensions: { service: 'core_saas' } };
 
 export function createCartBackend({
   maxLineQuantity = MAX_LINE_QUANTITY, holdResponses = false, customerLines = [],
+  signedIn = false,
 } = {}) {
   let nextUid = 1;
   // Commerce uids are base64 item IDs.
@@ -213,7 +218,7 @@ export function createCartBackend({
   ]);
   const backend = {
     carts,
-    signedIn: false,
+    signedIn,
     faults: [],
     requests: [],
     merges: [],
@@ -349,7 +354,7 @@ export function createCartBackend({
     cart.prices.discounts = discount > 0 ? discountJson(discount) : null;
     cart.applied_coupons = coupon ? [{ code: coupon }] : null;
     Object.assign(cart, {
-      email: null,
+      email: stored.customer ? CUSTOMER_EMAIL : null,
       billing_address: stored.billing ? cartAddress(stored.billing) : null,
       available_payment_methods: [],
       selected_payment_method: { code: '', title: '', purchase_order_number: null },
@@ -400,6 +405,11 @@ export function createCartBackend({
     GUEST_CART_QUERY: ({ cartId }) => {
       const { cart, error } = cartForUser(cartId, 'cart');
       return error ?? { data: { cart: cartJson(cartId, cart.lines) } };
+    },
+    // Checkout's read of the customer cart.
+    getCustomerCart: () => {
+      if (!backend.signedIn) return failure('customerCart', "The current customer isn't authorized.", 'graphql-authorization');
+      return { data: { cart: cartJson('customer-cart', carts.get('customer-cart').lines) } };
     },
     CUSTOMER_CART_QUERY: () => {
       if (!backend.signedIn) return failure('customer', "The current customer isn't authorized.", 'graphql-authorization');

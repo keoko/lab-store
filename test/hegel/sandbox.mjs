@@ -29,9 +29,9 @@ const METHOD = `carrier_code carrier_title method_code method_title amount { val
   price_excl_tax { value } price_incl_tax { value }`;
 // Shipping comes before any prices, so a restored shipping method reads as checkout sees it
 // (see `repricesSelectedMethod` in cart-harness.mjs).
-export async function storedCart(cartId) {
+export async function storedCart(cartId, { token } = {}) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
-    total_quantity is_virtual
+    total_quantity is_virtual email
     shipping_addresses {
       firstname lastname street city postcode region { code } country { code }
       available_shipping_methods { ${METHOD} }
@@ -43,7 +43,7 @@ export async function storedCart(cartId) {
     } }
     prices { subtotal_excluding_tax { value } grand_total { value } }
     billing_address { firstname lastname street city postcode region { code } country { code } }
-  } }`, { cartId });
+  } }`, { cartId }, { token });
   if (errors) throw new Error(errors.map(({ message }) => message).join('; '));
   return data.cart;
 }
