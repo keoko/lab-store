@@ -8,6 +8,7 @@ import { buildArguments, selectSpecification } from './invocation.mjs';
 import { summarizeCampaign } from './campaign-report.mjs';
 import { signInRunProblems } from './checkout-signin-policy.mjs';
 import { paymentRunProblems } from './checkout-payment-policy.mjs';
+import { couponRunProblems } from './checkout-coupon-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
 
@@ -140,6 +141,16 @@ async function run() {
     if (!checks.failure && !checks.cacheFailure && !checks.added) {
       console.error('No add to cart was verified; the run proves nothing about added lines.');
       process.exitCode = code || 1;
+    }
+  }
+  if (options.couponCode) {
+    const report = await lastSnapshot('couponReport') || {};
+    await writeFile(new URL('coupon.json', directory), `${JSON.stringify(report, null, 2)}\n`);
+    const problems = couponRunProblems(report);
+    console.info(`Checkout coupons: ${Object.keys(report.checks || {}).join(', ') || 'no checks'}; see coupon.json.`);
+    if (problems.length) {
+      console.error(`Coupon coverage failed or incomplete: ${problems.join('; ')}`);
+      process.exitCode = code || (report.error ? 1 : 2);
     }
   }
   if (options.paymentTransitions) {

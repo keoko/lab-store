@@ -1,6 +1,7 @@
 import { registerCustomAction } from '@antithesishq/bombadil/browser';
 import { checkoutMode, testGuest, testSavedAddresses } from './checkout-policy.mjs';
 import { serverAddressBook } from './checkout-fuzz-policy.mjs';
+import { assertCouponSandboxEndpoint } from './checkout-coupon-policy.mjs';
 
 // Checkout setup actions shared by the checkout specifications. This module exports no
 // properties, so specifications can import it without adding checks.
@@ -83,12 +84,25 @@ export const seed = registerCustomAction('seedCheckoutGuestOnce', async (_docume
   if (window.sessionStorage.getItem('bombadil-checkout-seeded') === 'true') return;
   const mode = checkoutMode(window);
   window.sessionStorage.setItem('bombadil-mode', JSON.stringify(mode));
+  if (mode.couponCode) {
+    if (window.sessionStorage.getItem('bombadil-coupon-seeding')) return;
+    window.sessionStorage.setItem('bombadil-coupon-seeding', 'true');
+    const { getConfigValue } = await import(
+      `${window.location.origin}/scripts/__dropins__/tools/lib/aem/configs.js`
+    );
+    const config = await (await window.fetch('/config.json', { cache: 'no-store' })).json();
+    const expected = config.public?.default?.['commerce-endpoint'];
+    const runtime = getConfigValue('commerce-core-endpoint') || getConfigValue('commerce-endpoint');
+    assertCouponSandboxEndpoint(expected, runtime);
+    window.sessionStorage.setItem('bombadil-coupon-endpoint', runtime);
+  }
   window.sessionStorage.setItem('bombadil-checkout-seeded', 'true');
   const moduleUrl = new URL('/scripts/__dropins__/storefront-cart/api.js', window.location.origin).href;
   const { addProductsToCart } = await import(moduleUrl);
   const cached = JSON.parse(window.sessionStorage.getItem('DROPIN__CART__CART__DATA') || 'null');
   if (!cached?.totalQuantity) {
-    await addProductsToCart([{ sku: mode.sku, quantity: mode.paymentTransitions ? 3 : 1 }]);
+    const quantity = mode.paymentTransitions || mode.couponCode ? 3 : 1;
+    await addProductsToCart([{ sku: mode.sku, quantity }]);
   }
 });
 

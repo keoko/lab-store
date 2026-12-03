@@ -162,6 +162,7 @@ async function runProbeFixture(context, {
     signOutReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signOutReport')?.value),
     signInReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signInReport')?.value),
     paymentReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'paymentReport')?.value),
+    couponReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'couponReport')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
@@ -594,6 +595,135 @@ test('payment specification loads as a complete Bombadil entry point', async (co
   });
   assert.equal(result.code, 0, result.output);
   assert.ok(result.paymentReports.length > 0);
+});
+
+async function checkCoupons(context, fault = '') {
+  let applied = false;
+  const specificationPath = fileURLToPath(new URL('checkout-coupon-specification.mjs', import.meta.url));
+  const actionModule = fileURLToPath(new URL('checkout-coupon-actions.mjs', import.meta.url));
+  return runProbeFixture(context, {
+    specificationPath,
+    properties: ['couponCheckoutMatchesCommerce', 'couponScenarioCompletes'],
+    path: '/checkout',
+    timeLimit: fault === 'phantom-discount' ? '27s' : '15s',
+    requestBody: 'query FixtureReady { x }',
+    graphql: (source) => {
+      if (source.includes('BombadilCouponCart')) {
+        return {
+          data: {
+            cart: {
+              is_virtual: false,
+              applied_coupons: applied ? [{ code: '10-OFF' }] : null,
+              prices: {
+                grand_total: { value: applied ? 25 : 35 },
+                discounts: applied ? [{ amount: { value: 10 } }] : null,
+              },
+              selected_payment_method: { code: 'checkmo' },
+              available_payment_methods: [{ code: 'checkmo' }],
+              shipping_addresses: [{
+                selected_shipping_method: { carrier_code: 'flat', method_code: 'flat', amount: { value: 5 } },
+                available_shipping_methods: [{ available: true, carrier_code: 'flat', method_code: 'flat' }],
+              }],
+            },
+          },
+        };
+      }
+      if (source.includes('applyCouponsToCart')) {
+        const codes = JSON.parse(source).variables.couponCodes;
+        if (codes.length && codes[0] !== '10-OFF') {
+          return { errors: [{ message: 'Coupon does not exist.' }] };
+        }
+        applied = codes.length > 0;
+      }
+      return { data: {} };
+    },
+    markup: `
+      <label><input name="payment-method" type="radio" value="checkmo" checked>Check</label>
+      <label><input name="shipping-method" type="radio" value="flat - flat" checked>Flat</label>
+      <div class="checkout-estimate-shipping__price">$5.00</div>
+      <div class="cart-order-summary__total">$35.00</div>
+      <div id="discounts"></div>
+      <div class="cart-coupons"><form><input name="coupon"><button type="submit">Apply</button></form>
+        <div id="applied"></div><div data-testid="coupon-code-error"></div></div>
+    `,
+    pageScript: `
+      import { setEndpoint } from '/scripts/__dropins__/storefront-checkout/api.js';
+      setEndpoint(location.origin + '/graphql');
+      document.cookie = 'DROPIN__CART__CART-ID=fixture-cart; path=/';
+      sessionStorage.setItem('bombadil-mode', JSON.stringify({couponCode:'10-OFF'}));
+      const request = async codes => {
+        const response = await fetch('/graphql', {
+          method:'POST',
+          body:JSON.stringify({
+            query:'mutation ($sort: Sort = {field: CREATED_AT}) { applyCouponsToCart(input: {}) { x } }',
+            variables:{couponCodes:codes},
+          }),
+        });
+        const body = await response.json();
+        const invalid = !!body.errors;
+        const discount = !invalid && codes.length || invalid && ${JSON.stringify(fault)} === 'phantom-discount';
+        document.querySelector('[data-testid="coupon-code-error"]').textContent =
+          invalid ? 'Coupon does not exist.' : '';
+        ${fault === 'hidden-error' ? "document.querySelector('[data-testid=\"coupon-code-error\"]').hidden = true;" : ''}
+        document.getElementById('discounts').innerHTML = discount
+          ? '<span data-testid="summary-discount-total">-$10.00</span>' : '';
+        document.querySelector('.cart-order-summary__total').textContent = discount ? '$25.00' : '$35.00';
+        document.getElementById('applied').innerHTML = !invalid && codes.length
+          ? '<span class="coupon-code-form__applied-item">10-OFF<button type="button" data-testid="remove-coupon-1"></button></span>' : '';
+      };
+      document.querySelector('.cart-coupons form').onsubmit = event => {
+        event.preventDefault(); request([document.querySelector('input[name="coupon"]').value]);
+      };
+      document.getElementById('applied').onclick = event => {
+        if (event.target.closest('button')) request([]);
+      };
+    `,
+    actionSource: `
+      import { advanceCoupon, couponReport } from ${JSON.stringify(actionModule)};
+      export const tick = actions(() => couponReport.current.pending || couponReport.current.error
+        || couponReport.current.stage === 'complete' ? [pause()] : [advanceCoupon()]);
+    `,
+  });
+}
+
+test('checkout coupon actions apply, remove and visibly reject with independent Commerce comparisons', async (context) => {
+  const result = await checkCoupons(context);
+  assert.deepEqual(result.violations, [], `${result.output}\n${JSON.stringify(result.couponReports.at(-1))}`);
+  const report = result.couponReports.find((value) => value?.stage === 'complete');
+  assert.ok(report, JSON.stringify(result.couponReports.at(-1)));
+  assert.equal(report.checks.apply.cart.prices.grand_total.value, 25);
+  assert.equal(report.checks.remove.cart.prices.grand_total.value, 35);
+  assert.equal(report.checks.reject.rejectionObserved, true);
+  assert.ok(report.checks.reject.feedback);
+  assert.ok(result.couponReports.every((value) => !value?.observedCart.grandTotal));
+  assert.equal(result.received.filter((source) => source.includes('applyCouponsToCart')).length, 3);
+});
+
+test('checkout coupon actions detect a phantom discount after a rejected code', async (context) => {
+  const result = await checkCoupons(context, 'phantom-discount');
+  assert.ok(result.violations.includes('couponCheckoutMatchesCommerce'), result.output);
+  const report = result.couponReports.find((value) => value?.error);
+  assert.ok(report?.checks.reject.differences.includes('displayed discount'), JSON.stringify(report));
+});
+
+test('checkout coupon actions detect a rejected code without scoped visible feedback', async (context) => {
+  const result = await checkCoupons(context, 'hidden-error');
+  assert.ok(result.violations.includes('couponCheckoutMatchesCommerce'), result.output);
+  assert.ok(result.couponReports.some((value) => value?.error?.includes('scoped feedback')));
+});
+
+test('checkout coupon specification loads as a complete Bombadil entry point', async (context) => {
+  const specificationPath = fileURLToPath(new URL('checkout-coupon-specification.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    specificationPath,
+    properties: [],
+    path: '/checkout',
+    timeLimit: '3s',
+    graphql: { data: {} },
+    actionSource: `export * from ${JSON.stringify(specificationPath)};`,
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.ok(result.couponReports.length > 0);
 });
 
 const countryResponse = {

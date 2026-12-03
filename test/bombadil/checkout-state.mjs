@@ -129,7 +129,7 @@ export function backendProbe(window) {
   let nextEmailGroup = 0;
   let visibleEmailFeedback = [];
   const emailGroups = new Map();
-  const record = (at, operation, messages, save, emailGroup) => {
+  const record = (at, operation, messages, save, emailGroup, couponSave) => {
     const addressKind = { shippingaddress: 'shipping', billingaddress: 'billing' }[save] || null;
     if (/address/i.test(operation)) probe.lastAddressErrorAt = Math.max(probe.lastAddressErrorAt, at);
     if (/method/i.test(operation)) probe.lastMethodErrorAt = Math.max(probe.lastMethodErrorAt, at);
@@ -142,6 +142,7 @@ export function backendProbe(window) {
       feedbackGroup: emailGroup?.id ?? null,
       superseded: false,
       addressKind,
+      ...(couponSave ? { coupon: true } : {}),
       addressShown: Boolean(addressKind
         && probe.addressFeedbackEvents[addressKind].some((entry) => entry.at >= at
           && (entry.scoped || messages.some((message) => entry.text.includes(message))))),
@@ -192,7 +193,7 @@ export function backendProbe(window) {
   window.fetch = async (...args) => {
     const graphql = String(args[0]?.url || args[0]).includes('graphql');
     if (probe.blockOrders && isOrderRequest(window, args, graphql)) return blockOrder(args);
-    if (graphql && ['BombadilRejectedMethodCart', 'BombadilSignInCart', 'BombadilPaymentCart']
+    if (graphql && ['BombadilRejectedMethodCart', 'BombadilSignInCart', 'BombadilPaymentCart', 'BombadilCouponCart']
       .includes(operationName(args))) {
       return original.apply(window, args);
     }
@@ -200,6 +201,9 @@ export function backendProbe(window) {
     const emailSave = graphql && /setGuestEmail/i.test(operationName(args));
     if (emailSave) probe.emailSaves += 1;
     const requestBody = typeof args[1]?.body === 'string' ? args[1].body : '';
+    const couponSave = graphql && /apply_?coupons_?to_?cart/i.test(
+      `${String(args[0]?.url || args[0])}\n${requestBody}`,
+    );
     const save = graphql && checkoutSaveOperation(`${String(args[0]?.url || args[0])}\n${requestBody}`);
     const email = graphql
       ? emailRequestValue(operationName(args), String(args[0]?.url || args[0]), requestBody) : null;
@@ -220,7 +224,7 @@ export function backendProbe(window) {
       const at = window.performance.now();
       if (!response.ok) probe.failed.push(`HTTP ${response.status}`);
       if (graphql && !response.ok) {
-        record(at, operationName(args), [`HTTP ${response.status}`], save, emailGroup);
+        record(at, operationName(args), [`HTTP ${response.status}`], save, emailGroup, couponSave);
       }
       if (graphql && response.ok) {
         response.clone().json().then((body) => {
@@ -256,15 +260,22 @@ export function backendProbe(window) {
             });
             return;
           }
-          record(at, operation, body.errors
-            .map((error) => String(error?.message ?? error).slice(0, 200)), save, emailGroup);
+          record(
+            at,
+            operation,
+            body.errors
+              .map((error) => String(error?.message ?? error).slice(0, 200)),
+            save,
+            emailGroup,
+            couponSave,
+          );
         }).catch(() => {});
       }
       return response;
     } catch (error) {
       probe.failed.push(String(error?.message || error).slice(0, 120));
       if (graphql) {
-        record(window.performance.now(), operationName(args), ['network error'], save, emailGroup);
+        record(window.performance.now(), operationName(args), ['network error'], save, emailGroup, couponSave);
       }
       throw error;
     } finally {

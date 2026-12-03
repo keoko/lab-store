@@ -425,6 +425,57 @@ failed GraphQL calls, slowest GraphQL duration, and in-flight/failed `fetch`
 calls. The `fetch` probe is installed after the first snapshot of each page, so
 it can miss requests issued earlier.
 
+## Discount-code integrity at checkout
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --coupon-code 10-OFF --time-limit 2m --height 1800
+```
+
+This single-run guest scenario seeds three `ADB150` items and uses the installed
+checkout coupon accordion, input, Apply button and remove button. Supply an
+existing valid sandbox code with `--coupon-code`; the scenario never creates or
+modifies promotions. It requires the code to add a monetary discount, removes
+it, then submits a random nonexistent code.
+
+- `couponCheckoutMatchesCommerce`: after each settled action, displayed coupon
+  tags, discount, shipping amount/methods, payment and grand total must match a
+  fresh independent Commerce read. Still-eligible shipping/payment selections
+  must survive. Removal restores the baseline discount; a rejected code must
+  leave the independent cart's coupon/discount/total/method snapshot unchanged
+  and show new feedback inside the coupon form within four seconds of its
+  observed rejection.
+- `couponScenarioCompletes`: all stages must finish within two minutes. The
+  runner also requires `apply`, `remove` and `reject` checks in `coupon.json`,
+  including an actual rejected response and visible feedback. Missing or
+  ineffective valid codes, failed reads and short/incomplete runs cannot pass.
+
+The `BombadilCouponCart` query uses low-level GraphQL with `cache: 'no-store'`;
+it never updates the drop-in cache or the probe's page-cart observations.
+Reads wait for quiet saves/input, discard results overlapped by updates or
+cart/auth changes, and allow at most 15 seconds for each comparison to converge.
+Failures retain the last stable cart, shown values and differences.
+Coupon requests are classified by their mutation field, including anonymous
+mutations whose default arguments confuse operation-name heuristics.
+
+The scenario runs in a fresh Bombadil session, checks the **effective runtime
+core endpoint** against the locally served sandbox configuration before cart
+setup, and records the endpoint in `coupon.json`. A matching `/config.json` alone
+is insufficient: the storefront caches configuration in session storage for two
+hours and can otherwise keep an older core-endpoint override. Setup rejects
+fuzzing, customer modes, alternate SKUs, payment-transition mode and order
+opt-ins. The scenario never clicks Place order; the shared fetch guard blocks
+order requests.
+
+The live configured-sandbox run applied `10-OFF` to a $30 cart: a $3 discount and
+$27 total. Removal restored $30, and the random invalid code showed a scoped
+error without changing the cart, free shipping or check/money-order selection.
+All three independent comparisons matched; no orders were attempted or placed.
+Final trace, `coupon.json`, summary and screenshots:
+`.bombadil/2026-12-03T17-21-47-320Z-7829/` (217 states; ignored, local only).
+Controlled browser fixtures additionally detect phantom discounts and hidden
+rejections. This does not cover coupon expiry/usage limits, stacking, tax
+jurisdictions or an order submitted with a discount.
+
 ## Payment selection after checkout updates
 
 ```sh

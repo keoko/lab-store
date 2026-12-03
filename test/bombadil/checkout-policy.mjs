@@ -57,6 +57,8 @@ export function checkoutMode(window) {
     customer: ['new', 'signout', 'signin'].includes(customer) ? customer : 'guest',
     sku: /^[\w-]{1,64}$/.test(sku) ? sku : defaultCheckoutSku,
     paymentTransitions: params.get('bombadil-payment-transitions') === '1',
+    couponCode: /^[\w-]{1,50}$/.test(params.get('bombadil-coupon-code') || '')
+      ? params.get('bombadil-coupon-code') : '',
   };
 }
 

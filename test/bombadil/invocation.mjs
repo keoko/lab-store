@@ -2,6 +2,7 @@ import { productPaths } from './policy.mjs';
 import { pdpProduct } from './pdp-cart-policy.mjs';
 
 export function selectSpecification(options) {
+  if (options.couponCode) return 'checkout-coupon-specification.mjs';
   if (options.paymentTransitions) return 'checkout-payment-specification.mjs';
   if (options.fuzz) return 'checkout-fuzz-specification.mjs';
   if (options.scope === 'pdp') return 'pdp-cart-specification.mjs';
@@ -32,6 +33,7 @@ export function buildArguments(options, trace, specification) {
   if (options.sku && options.sku !== 'ADB150') start.searchParams.set('bombadil-sku', options.sku);
   if (options.faults) start.searchParams.set('bombadil-faults', '1');
   if (options.paymentTransitions) start.searchParams.set('bombadil-payment-transitions', '1');
+  if (options.couponCode) start.searchParams.set('bombadil-coupon-code', options.couponCode);
   return [
     'browser', options.fuzz ? 'fuzz' : 'test', '--headless',
     ...(options.verifyOrderData ? ['--exit-on-violation'] : []),

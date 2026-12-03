@@ -62,6 +62,7 @@ export function parseOptions(args) {
     fuzz: false,
     faults: false,
     paymentTransitions: false,
+    couponCode: '',
     runTimeLimit: '45s',
     customer: 'guest',
     sku: 'ADB150',
@@ -90,6 +91,7 @@ export function parseOptions(args) {
         '--run-time-limit': 'runTimeLimit',
         '--customer': 'customer',
         '--sku': 'sku',
+        '--coupon-code': 'couponCode',
       };
       const name = names[arg];
       if (!name || !args[index + 1] || args[index + 1].startsWith('--')) {
@@ -126,8 +128,14 @@ export function parseOptions(args) {
   }
   if (options.paymentTransitions && (options.scope !== 'checkout' || !options.allowCart
     || options.allowOrder || options.verifyOrderData || options.fuzz || options.customer !== 'guest'
-    || options.sku !== 'ADB150')) {
+    || options.sku !== 'ADB150' || options.couponCode)) {
     throw new Error('--payment-transitions requires a single guest checkout run with --allow-cart, default SKU and no orders.');
+  }
+  if (args.includes('--coupon-code') && (!/^[\w-]{1,50}$/.test(options.couponCode)
+    || options.scope !== 'checkout' || !options.allowCart || options.allowOrder
+    || options.verifyOrderData || options.fuzz || options.customer !== 'guest'
+    || options.sku !== 'ADB150')) {
+    throw new Error('--coupon-code requires a plain coupon code and a single guest checkout with --allow-cart, default SKU and no orders.');
   }
   if (['signout', 'signin'].includes(options.customer) && options.fuzz) {
     throw new Error(`--customer ${options.customer} is a single run; it does not support --fuzz.`);

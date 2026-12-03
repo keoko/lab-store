@@ -7,6 +7,9 @@ import { buildArguments, selectSpecification } from './invocation.mjs';
 import { isAllowedUrl, parseOptions } from './policy.mjs';
 import { signInRunProblems } from './checkout-signin-policy.mjs';
 import { paymentRunProblems, paymentTransitionProblems } from './checkout-payment-policy.mjs';
+import {
+  assertCouponSandboxEndpoint, couponCheckoutProblems, couponRunProblems,
+} from './checkout-coupon-policy.mjs';
 
 const state = {
   path: '/checkout',
@@ -183,4 +186,81 @@ test('payment results require all persisted transitions and retain failures', ()
   assert.deepEqual(paymentRunProblems(report), ['shipping: shipping change did not persist']);
   report.pending = 'country';
   assert.ok(paymentRunProblems(report).includes('payment scenario incomplete'));
+});
+
+test('checkout coupon mode requires a code and a single no-order guest sandbox run', () => {
+  const args = ['--scope', 'checkout', '--allow-cart', '--coupon-code', '10-OFF'];
+  const options = parseOptions(args);
+  assert.equal(selectSpecification(options), 'checkout-coupon-specification.mjs');
+  const start = new URL(buildArguments(options, '/tmp/trace.bin', selectSpecification(options)).at(-2));
+  assert.equal(start.searchParams.get('bombadil-coupon-code'), '10-OFF');
+  [
+    ['--coupon-code', '10-OFF'],
+    [...args, '--fuzz'], [...args, '--allow-order'], [...args, '--customer', 'signin'],
+    [...args, '--payment-transitions'], [...args, '--sku', 'other'], [...args, '--scope', 'cart'],
+    [...args, '--coupon-code', ''], [...args, '--coupon-code', 'a'.repeat(51)],
+  ].forEach((input) => assert.throws(() => parseOptions(input), input.join(' ')));
+});
+
+test('checkout coupon setup rejects stale runtime endpoint overrides before cart mutation', () => {
+  const expected = 'https://na1-sandbox.api.commerce.adobe.com/example/graphql';
+  assert.doesNotThrow(() => assertCouponSandboxEndpoint(expected, expected));
+  assert.throws(() => assertCouponSandboxEndpoint(expected, 'https://other.example/graphql'), /refused/);
+  assert.throws(() => assertCouponSandboxEndpoint(expected, `${expected}/other`), /refused/);
+  assert.throws(() => assertCouponSandboxEndpoint('https://other.example/graphql', 'https://other.example/graphql'), /refused/);
+});
+
+test('checkout coupon oracle detects phantom discounts and lost eligible methods against fresh cart', () => {
+  const server = {
+    is_virtual: false,
+    applied_coupons: null,
+    prices: { grand_total: { value: 35 }, discounts: null },
+    available_payment_methods: [{ code: 'checkmo' }, { code: 'banktransfer' }],
+    selected_payment_method: { code: 'checkmo' },
+    shipping_addresses: [{
+      selected_shipping_method: { carrier_code: 'flat', method_code: 'flat', amount: { value: 5 } },
+      available_shipping_methods: [{ available: true, carrier_code: 'flat', method_code: 'flat' }],
+    }],
+  };
+  const shown = {
+    shippingMethods: ['flat - flat'],
+    shippingMethod: 'flat - flat',
+    paymentMethod: 'checkmo',
+    coupons: [],
+    discounts: [],
+    total: 35,
+    shipping: 5,
+  };
+  assert.deepEqual(couponCheckoutProblems(shown, server), []);
+  assert.ok(couponCheckoutProblems({ ...shown, discounts: [-10] }, server).includes('displayed discount'));
+  assert.ok(couponCheckoutProblems({ ...shown, coupons: ['10-OFF'] }, server)
+    .includes('displayed coupon codes'));
+  assert.ok(couponCheckoutProblems({ ...shown, discounts: [10] }, {
+    ...server, prices: { ...server.prices, discounts: [{ amount: { value: 10 } }] },
+  }).includes('displayed discount'), 'A positive charge must not masquerade as a discount.');
+  assert.ok(couponCheckoutProblems({ ...shown, paymentMethod: 'banktransfer' }, {
+    ...server, selected_payment_method: { code: 'banktransfer' },
+  }, server).includes('eligible payment selection lost'));
+  assert.throws(() => couponCheckoutProblems(shown, {
+    ...server, prices: { grand_total: { value: 35 } },
+  }), /incomplete/);
+});
+
+test('checkout coupon runner rejects missing stages and unobserved rejection feedback', () => {
+  const report = {
+    stage: 'complete',
+    checks: {
+      apply: { differences: [] },
+      remove: { differences: [] },
+      reject: { differences: [], rejectionObserved: true, feedback: 'Coupon invalid' },
+    },
+  };
+  assert.deepEqual(couponRunProblems(report), []);
+  assert.ok(couponRunProblems().includes('apply check missing'));
+  delete report.checks.remove;
+  assert.ok(couponRunProblems(report).includes('remove check missing'));
+  report.checks.reject.feedback = '';
+  report.checks.reject.rejectionObserved = false;
+  assert.ok(couponRunProblems(report).includes('coupon rejection hidden'));
+  assert.ok(couponRunProblems(report).includes('no rejected coupon response observed'));
 });
