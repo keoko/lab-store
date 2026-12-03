@@ -29,6 +29,15 @@ module.exports = {
   },
   overrides: [
     {
+      files: ['test/hegel/*.mjs'],
+      env: { node: true },
+      rules: {
+        'import/extensions': ['error', { js: 'always', mjs: 'always' }],
+        // The resolver does not follow package.json `exports` subpaths.
+        'import/no-unresolved': ['error', { ignore: ['^@hegeldev/hegel/generators$'] }],
+      },
+    },
+    {
       files: ['build.mjs'],
       rules: {
         'import/no-extraneous-dependencies': 'off',

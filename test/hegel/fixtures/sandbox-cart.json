@@ -1,0 +1,808 @@
+{
+  "cart": {
+    "id": "cart-1",
+    "has_available_free_gifts": false,
+    "total_quantity": 3,
+    "is_virtual": false,
+    "applied_gift_cards": [],
+    "gift_receipt_included": false,
+    "printed_card_included": false,
+    "gift_message": null,
+    "gift_wrapping": null,
+    "available_gift_wrappings": [],
+    "prices": {
+      "gift_options": {
+        "gift_wrapping_for_items": {
+          "currency": "USD",
+          "value": 0
+        },
+        "gift_wrapping_for_items_incl_tax": {
+          "currency": "USD",
+          "value": null
+        },
+        "gift_wrapping_for_order": {
+          "currency": "USD",
+          "value": 0
+        },
+        "gift_wrapping_for_order_incl_tax": {
+          "currency": "USD",
+          "value": null
+        },
+        "printed_card": {
+          "currency": "USD",
+          "value": 0
+        },
+        "printed_card_incl_tax": {
+          "currency": "USD",
+          "value": null
+        }
+      },
+      "subtotal_with_discount_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "subtotal_including_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "subtotal_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "grand_total": {
+        "currency": "USD",
+        "value": 46
+      },
+      "grand_total_excluding_tax": {
+        "currency": "USD",
+        "value": 46
+      },
+      "applied_taxes": [],
+      "discounts": null
+    },
+    "applied_coupons": null,
+    "itemsV2": {
+      "items": []
+    },
+    "shipping_addresses": []
+  },
+  "items": {
+    "ADB174": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 2,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 18,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 36,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 36,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 18,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Recycled performance hat",
+        "sku": "ADB174",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb174.jpg?store=default&image-type=thumbnail",
+          "label": "Recycled performance hat"
+        },
+        "url_key": "recycled-performance-hat",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "apparel",
+            "url_key": "apparel",
+            "name": "Apparel"
+          },
+          {
+            "url_path": "apparel/hats",
+            "url_key": "hats",
+            "name": "Hats"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "ADB150": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 10,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Youth tee",
+        "sku": "ADB150",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb150.jpg?store=default&image-type=thumbnail",
+          "label": "Youth tee"
+        },
+        "url_key": "youth-tee",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "ADB156": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 0.75,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 0.75,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "PaperMate InkJoy gel pens",
+        "sku": "ADB156",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb156.jpg?store=default&image-type=thumbnail",
+          "label": "PaperMate InkJoy gel pens"
+        },
+        "url_key": "papermate-inkjoy-gel-pens",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "office",
+            "url_key": "office",
+            "name": "Office"
+          },
+          {
+            "url_path": "collections",
+            "url_key": "collections",
+            "name": "Collections"
+          },
+          {
+            "url_path": "collections/event-supplies",
+            "url_key": "event-supplies",
+            "name": "Event supplies"
+          },
+          {
+            "url_path": "office/pens",
+            "url_key": "pens",
+            "name": "Pens"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "ADB216": {
+      "__typename": "SimpleCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 1.75,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 1.75,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "Adobe Life sticker set",
+        "sku": "ADB216",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": true,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-static-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/media/catalog/product/a/d/adb216.jpg?store=default&image-type=thumbnail",
+          "label": "Adobe Life sticker set"
+        },
+        "url_key": "adobe-life-sticker-set",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          },
+          {
+            "url_path": "office",
+            "url_key": "office",
+            "name": "Office"
+          },
+          {
+            "url_path": "office/pins-stickers-patches",
+            "url_key": "pins-stickers-patches",
+            "name": "Pins, stickers & patches"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 0,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      },
+      "available_gift_wrapping": [],
+      "gift_message": null,
+      "gift_wrapping": null,
+      "customizable_options": []
+    },
+    "virtual1": {
+      "__typename": "VirtualCartItem",
+      "uid": "template",
+      "quantity": 1,
+      "is_salable": true,
+      "is_available": true,
+      "not_available_message": null,
+      "errors": null,
+      "is_free_gift": false,
+      "prices": {
+        "price": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "discounts": null,
+        "total_item_discount": {
+          "value": 0,
+          "currency": "USD"
+        },
+        "row_total": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "row_total_including_tax": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "price_including_tax": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "fixed_product_taxes": [],
+        "original_item_price": {
+          "value": 25,
+          "currency": "USD"
+        },
+        "original_row_total": {
+          "value": 25,
+          "currency": "USD"
+        }
+      },
+      "product": {
+        "name": "virtual1",
+        "sku": "virtual1",
+        "price_tiers": [],
+        "quantity": null,
+        "gift_message_available": false,
+        "gift_wrapping_available": false,
+        "gift_wrapping_price": null,
+        "thumbnail": {
+          "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1796264583/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg",
+          "label": "virtual1"
+        },
+        "url_key": "virtual1",
+        "canonical_url": null,
+        "categories": [
+          {
+            "url_path": "all",
+            "url_key": "all",
+            "name": "All"
+          }
+        ],
+        "custom_attributesV2": {
+          "items": []
+        },
+        "only_x_left_in_stock": null,
+        "stock_status": "IN_STOCK",
+        "price_range": {
+          "minimum_price": {
+            "regular_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          },
+          "maximum_price": {
+            "regular_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "final_price": {
+              "value": 25,
+              "currency": "USD"
+            },
+            "discount": {
+              "percent_off": 0,
+              "amount_off": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "storeConfig": {
+    "minicart_display": true,
+    "minicart_max_items": 10,
+    "cart_expires_in_days": 30,
+    "cart_summary_display_quantity": 1,
+    "max_items_in_order_summary": 10,
+    "default_country": "US",
+    "category_fixed_product_tax_display_setting": "FPT_DISABLED",
+    "product_fixed_product_tax_display_setting": "FPT_DISABLED",
+    "sales_fixed_product_tax_display_setting": "FPT_DISABLED",
+    "shopping_cart_display_full_summary": false,
+    "shopping_cart_display_grand_total": false,
+    "shopping_cart_display_price": 1,
+    "shopping_cart_display_shipping": 1,
+    "shopping_cart_display_subtotal": 1,
+    "shopping_cart_display_tax_gift_wrapping": "DISPLAY_EXCLUDING_TAX",
+    "shopping_cart_display_zero_tax": false,
+    "configurable_thumbnail_source": "parent",
+    "allow_gift_wrapping_on_order": "1",
+    "allow_gift_wrapping_on_order_items": "1",
+    "allow_order": null,
+    "allow_items": null,
+    "allow_gift_receipt": "1",
+    "allow_printed_card": "1",
+    "printed_card_priceV2": {
+      "currency": "USD",
+      "value": 0
+    },
+    "cart_gift_wrapping": "1",
+    "cart_printed_card": "1",
+    "is_checkout_agreements_enabled": false,
+    "is_guest_checkout_enabled": true,
+    "is_one_page_checkout_enabled": true
+  },
+  "configurableItem": {
+    "__typename": "ConfigurableCartItem",
+    "uid": "template",
+    "quantity": 1,
+    "is_salable": true,
+    "is_available": true,
+    "not_available_message": null,
+    "errors": null,
+    "is_free_gift": false,
+    "prices": {
+      "price": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "discounts": null,
+      "total_item_discount": {
+        "value": 0,
+        "currency": "USD"
+      },
+      "row_total": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "row_total_including_tax": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "price_including_tax": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "fixed_product_taxes": [],
+      "original_item_price": {
+        "value": 20,
+        "currency": "USD"
+      },
+      "original_row_total": {
+        "value": 20,
+        "currency": "USD"
+      }
+    },
+    "product": {
+      "name": "Bombadil Test Tee",
+      "sku": "BOMBADIL-TEE",
+      "price_tiers": [],
+      "quantity": null,
+      "gift_message_available": false,
+      "gift_wrapping_available": true,
+      "gift_wrapping_price": null,
+      "thumbnail": {
+        "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1795192898/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg",
+        "label": "Bombadil Test Tee"
+      },
+      "url_key": "bombadil-test-tee",
+      "canonical_url": null,
+      "categories": [],
+      "custom_attributesV2": {
+        "items": []
+      },
+      "only_x_left_in_stock": null,
+      "stock_status": "IN_STOCK",
+      "price_range": {
+        "minimum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        },
+        "maximum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        }
+      }
+    },
+    "available_gift_wrapping": [],
+    "gift_message": null,
+    "gift_wrapping": null,
+    "configurable_options": [
+      {
+        "configurable_product_option_uid": "Y29uZmlndXJhYmxlLzIxOS8yMDk=",
+        "option_label": "Size",
+        "value_label": "M",
+        "configurable_product_option_value_uid": "Y29uZmlndXJhYmxlLzIwOS8xNA=="
+      },
+      {
+        "configurable_product_option_uid": "Y29uZmlndXJhYmxlLzIxOS85Mw==",
+        "option_label": "Color",
+        "value_label": "Red",
+        "configurable_product_option_value_uid": "Y29uZmlndXJhYmxlLzkzLzE2"
+      }
+    ],
+    "configured_variant": {
+      "uid": "MjE1",
+      "sku": "BOMBADIL-TEE-Red-M",
+      "only_x_left_in_stock": null,
+      "stock_status": "IN_STOCK",
+      "thumbnail": {
+        "label": "Bombadil Test Tee-Red-M",
+        "url": "https://na1-sandbox.admin.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/static/version1795192898/frontend/Magento/luma/en_US/Magento_Catalog/images/product/placeholder/thumbnail.jpg"
+      },
+      "price_range": {
+        "minimum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        },
+        "maximum_price": {
+          "regular_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "final_price": {
+            "value": 20,
+            "currency": "USD"
+          },
+          "discount": {
+            "percent_off": 0,
+            "amount_off": 0
+          }
+        }
+      },
+      "price_tiers": []
+    },
+    "customizable_options": []
+  }
+}
