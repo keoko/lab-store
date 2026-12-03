@@ -1,0 +1,11 @@
+name = "paymentProtocol"
+version = "0.1.0"
+defaultTargets = ["Payment", "payment-model"]
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "Payment"
+
+[[lean_exe]]
+name = "payment-model"
+root = "Main"

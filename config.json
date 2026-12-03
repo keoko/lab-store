@@ -2,6 +2,7 @@
   "public": {
     "default": {
       "commerce-endpoint": "https://na1-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/graphql",
+      "commerce-core-endpoint": "https://master-7rqtwti-ktefqhpptmkrc.eu-4.magentosite.cloud/graphql",
       "headers": {
         "all": {
           "Store": "default"
