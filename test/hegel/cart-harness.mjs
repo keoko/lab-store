@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import * as gs from '@hegeldev/hegel/generators';
 import { deliverEvents, loadDropin } from './dropin-realm.mjs';
-import { billingFromShipping, cartAddress, storedShippingAddress } from './checkout-harness.mjs';
+import {
+  addressErrors, billingFromShipping, cartAddress, storedShippingAddress,
+} from './checkout-harness.mjs';
 
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
@@ -555,7 +557,8 @@ export function createCartBackend({
         committed: Boolean(shipping.committed || billing.committed),
       };
     },
-    // Only addresses Commerce accepts are modeled here; checkout-harness.mjs models the rest.
+    // Billing addresses are validated as in checkout-harness.mjs; Commerce reports each error
+    // in its own entry, with an empty path.
     setBillingAddress: ({ cartId, billingAddress }) => {
       const field = 'setBillingAddressOnCart';
       const { cart, error } = cartForUser(cartId, field);
@@ -564,6 +567,9 @@ export function createCartBackend({
         if (!cart.shipping) return failure(field, 'Could not use the "same_as_shipping" option, because the shipping address has not been set.', 'graphql-input');
         cart.billing = billingFromShipping(cart.shipping);
       } else {
+        const errors = addressErrors(billingAddress.address, 'billing')
+          .map((message) => ({ message, path: [], extensions: { category: 'graphql-input' } }));
+        if (errors.length) return { data: { [field]: null }, graphqlErrors: errors, errors };
         cart.billing = storedShippingAddress(billingAddress.address);
       }
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };

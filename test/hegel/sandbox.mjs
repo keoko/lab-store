@@ -33,7 +33,7 @@ export async function storedCart(cartId) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
     total_quantity is_virtual
     shipping_addresses {
-      firstname street city country { code }
+      firstname lastname street city postcode region { code } country { code }
       available_shipping_methods { ${METHOD} }
       selected_shipping_method { ${METHOD} }
     }
@@ -42,7 +42,7 @@ export async function storedCart(cartId) {
       ... on ConfigurableCartItem { configured_variant { sku } }
     } }
     prices { subtotal_excluding_tax { value } grand_total { value } }
-    billing_address { firstname street city country { code } }
+    billing_address { firstname lastname street city postcode region { code } country { code } }
   } }`, { cartId });
   if (errors) throw new Error(errors.map(({ message }) => message).join('; '));
   return data.cart;

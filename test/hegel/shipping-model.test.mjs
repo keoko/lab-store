@@ -12,7 +12,8 @@ import {
   CONFIGURABLE, SHIPPING, SKUS, VIRTUAL, createCartBackend, lineQuantities, salableOptions,
 } from './cart-harness.mjs';
 import {
-  COUNTRIES, acceptedAddressIn, acceptedAddressInput, mutationAddress,
+  COUNTRIES, acceptedAddressIn, acceptedAddressInput, addressInput, mutationAddress,
+  savesWithError,
 } from './checkout-harness.mjs';
 import {
   createGuestCart, gql, lineSku, sandboxEnabled, storedCart,
@@ -27,18 +28,18 @@ const settings = {
 const PRICE = 'currency value';
 const METHOD = `carrier_code carrier_title method_code method_title amount { ${PRICE} }
   price_excl_tax { ${PRICE} } price_incl_tax { ${PRICE} }`;
-const CART_FIELDS = `is_virtual prices { grand_total { value } }
-  billing_address { city country { code } }
-  shipping_addresses {
+const TOTALS = 'prices { grand_total { value } }';
+const BILLING = 'billing_address { firstname lastname street city postcode region { code } country { code } }';
+const SHIPPING_ADDRESSES = `shipping_addresses {
     country { code }
     available_shipping_methods { ${METHOD} available error_message }
     selected_shipping_method { ${METHOD} }
   }`;
-const CART = `cart { ${CART_FIELDS} }`;
 // Responses collect totals first, so Commerce reprices a restored method; stored carts are read
 // with shipping first, as checkout reads them, so it doesn't.
-const STORED_FIELDS = CART_FIELDS.replace(/^is_virtual prices \{ grand_total \{ value \} \}\n/, 'is_virtual\n')
-  .concat(' prices { grand_total { value } }');
+const CART_FIELDS = `is_virtual ${TOTALS} ${BILLING} ${SHIPPING_ADDRESSES}`;
+const STORED_FIELDS = `is_virtual ${BILLING} ${SHIPPING_ADDRESSES} ${TOTALS}`;
+const CART = `cart { ${CART_FIELDS} }`;
 const MUTATIONS = {
   ADD: ['addProductsToCart', 'ADD_PRODUCTS_TO_CART_MUTATION', `mutation ($cartId: String!, $cartItems: [CartItemInput!]!) {
     addProductsToCart(cartId: $cartId, cartItems: $cartItems) { ${CART} } }`],
@@ -58,12 +59,16 @@ const MUTATIONS = {
     setShippingMethodsOnCart(input: { cart_id: $cartId, shipping_methods: $shippingMethods }) { ${CART} } }`],
 };
 
+const billingOf = ({
+  firstname, lastname, street, city, postcode, region, country,
+}) => ({
+  firstname, lastname, street, city, postcode, region: region?.code ?? null, country: country.code,
+});
 // Shipping as shoppers see it: where to, which methods at what price, which one is chosen.
 const shippingOf = (cart) => cart && {
   virtual: cart.is_virtual,
   grandTotal: cart.prices.grand_total.value,
-  billing: cart.billing_address
-    && { country: cart.billing_address.country.code, city: cart.billing_address.city },
+  billing: cart.billing_address && billingOf(cart.billing_address),
   addresses: cart.shipping_addresses.map((address) => ({
     country: address.country.code,
     available: address.available_shipping_methods,
@@ -142,11 +147,15 @@ const rules = {
     const operation = tc.draw(gs.sampledFrom(['ADDRESS', 'SHIP_AND_BILL']), 'with billing');
     await state.compare(operation, () => ({ shippingAddress: { address } }));
   },
-  // A billing address of its own, or a copy of the shipping address.
+  // A billing address of its own, which Commerce may reject, or a copy of the shipping address.
+  // Addresses Commerce saves and then fails on are known gaps (see checkout-addresses.test.mjs).
   setBilling: async (tc, state) => {
     const billingAddress = tc.draw(gs.booleans(), 'same as shipping')
       ? { same_as_shipping: true }
-      : { address: mutationAddress(tc.draw(acceptedAddressInput, 'billing')) };
+      : {
+        address: mutationAddress(tc.draw(gs.oneOf(acceptedAddressInput, addressInput)
+          .filter((input) => !savesWithError(input)), 'billing')),
+      };
     await state.compare('BILLING', () => ({ billingAddress }));
   },
   // Usually one method, as the drop-in sends; Commerce rejects none or several.
@@ -241,7 +250,7 @@ test('sandbox: a virtual cart hides and restores shipping like Commerce', { skip
     const [virtualSku] = VIRTUAL;
     const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
     const cartItems = [virtualSku, ...physical].map((sku) => ({
-      sku, quantity: tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), sku),
+      sku, quantity: tc.draw(lineQuantities(0), sku),
     })).filter(({ quantity }) => quantity > 0);
     tc.assume(cartItems.some(({ sku }) => sku === virtualSku)
       && cartItems.some(({ sku }) => sku !== virtualSku));
@@ -257,7 +266,7 @@ test('sandbox: a virtual cart hides and restores shipping like Commerce', { skip
     });
     await hegel.stateful.runAsync(tc, { rules }, state, { stepCount: 3 });
     const sku = tc.draw(gs.sampledFrom(physical), 'add back');
-    const quantity = tc.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity');
+    const quantity = tc.draw(lineQuantities(), 'quantity');
     await state.compare('ADD', () => ({ cartItems: [{ sku, quantity }] }));
   }, settings);
 });
