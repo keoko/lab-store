@@ -160,6 +160,7 @@ async function runProbeFixture(context, {
     progress: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'progress')?.value),
     methodChecks: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'rejectedMethodChecks')?.value),
     signOutReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signOutReport')?.value),
+    signInReports: rows.map((row) => row.metadata.snapshots.find((s) => s.name === 'signInReport')?.value),
     violations: [...new Set(rows.flatMap((row) => row.metadata.violations.map((v) => v.name)))],
   };
 }
@@ -283,6 +284,184 @@ test('a sign-out request that never ends the authenticated session still fails',
   assert.deepEqual(result.violations, ['signOutEndsSession'], result.output);
   assert.ok(result.signOutReports.some((value) => value?.requested));
   assert.ok(result.signOutReports.every((value) => !value?.signedOut));
+});
+
+async function checkSignIn(context, fault = '') {
+  const specificationPath = fileURLToPath(new URL('checkout-signin-specification.mjs', import.meta.url));
+  const actionModule = fileURLToPath(new URL('checkout-signin-actions.mjs', import.meta.url));
+  const cart = (quantity) => ({
+    total_quantity: quantity,
+    itemsV2: { total_count: 1, items: [{ product: { sku: 'ADB150' }, quantity }] },
+    is_virtual: false,
+    prices: { grand_total: { value: quantity * 15 } },
+    selected_payment_method: { code: 'checkmo' },
+    shipping_addresses: [{
+      selected_shipping_method: { carrier_code: 'flatrate', method_code: 'flatrate', amount: { value: quantity * 5 } },
+      available_shipping_methods: [{ available: true, carrier_code: 'flatrate', method_code: 'flatrate' }],
+    }],
+  });
+  return runProbeFixture(context, {
+    specificationPath,
+    path: '/checkout',
+    timeLimit: fault === 'lost-cart' ? '28s' : '23s',
+    requestBody: 'query FixtureReady { x }',
+    properties: [
+      'cancelledSignInPreservesCheckout', 'rejectedSignInPreservesCheckout',
+      'signedInCheckoutMatchesCustomerCart', 'campaignNeverPlacesOrders',
+    ],
+    graphql: (source) => {
+      if (/generateCustomerToken/.test(source)) {
+        return source.includes('incorrect')
+          ? { errors: [{ message: 'The account sign-in was incorrect.' }] }
+          : { data: { generateCustomerToken: { token: 'fixture-customer-token' } } };
+      }
+      if (source.includes('BombadilSignInCart')) {
+        return source.includes('customerCart')
+          ? {
+            data: {
+              customerCart: cart(fault === 'lost-cart' ? 1 : 2),
+              customer: { email: 'customer@example.invalid', addresses: [{ id: 1 }] },
+            },
+          }
+          : { data: { cart: cart(1) } };
+      }
+      return {
+        data: {
+          customer: { firstname: 'Fixture', lastname: 'Customer', email: 'customer@example.invalid' },
+          storeConfig: { customer_token_lifetime: 1, website_code: 'base' },
+        },
+      };
+    },
+    markup: `<button class="checkout-login-form__link" id="open-signin">Sign In</button>
+      <input id="customer-email" value="guest@example.invalid">
+      <div class="checkout__shipping-form"><input id="shipping_street" value="100 Guest Street"></div>
+      <label><input type="radio" name="shipping-method" value="flatrate - flatrate" checked>Flat rate</label>
+      <label><input type="radio" name="payment-method" value="checkmo" checked>Check</label>
+      <div class="cart-order-summary__total">$15.00</div>
+      <div class="checkout-estimate-shipping__price">$5.00</div>
+      ${fault === 'hidden-error' ? `<style>
+        dialog [role="alert"], dialog .dropin-in-line-alert, dialog .dropin-alert-banner,
+        dialog .dropin-field__hint--error {display:none!important}
+      </style>` : ''}`,
+    pageScript: `
+      import { initialize, setEndpoint } from '/scripts/__dropins__/storefront-auth/api.js';
+      import { initializers } from '@dropins/tools/initializer.js';
+      import { render } from '/scripts/__dropins__/storefront-auth/render.js';
+      import AuthCombine from '/scripts/__dropins__/storefront-auth/containers/AuthCombine.js';
+      setEndpoint(location.origin + '/graphql');
+      await initializers.mountImmediately(initialize, { langDefinitions: { default: {} } });
+      document.cookie = 'DROPIN__CART__CART-ID=guest-cart; path=/';
+      sessionStorage.setItem('bombadil-customer-email', 'customer@example.invalid');
+      sessionStorage.setItem('bombadil-customer-password', 'Bmb-fixture-Password-1a');
+      sessionStorage.setItem('bombadil-signout-cart', JSON.stringify({
+        customer: { [JSON.stringify(['ADB150', null, []])]: 1 },
+      }));
+      const renderCustomer = () => {
+        document.cookie = 'auth_dropin_user_token=fixture-customer-token; path=/';
+        document.cookie = 'DROPIN__CART__CART-ID=customer-cart; path=/';
+        document.getElementById('customer-email').remove();
+        document.getElementById('open-signin').textContent = 'Sign Out';
+        document.querySelector('.checkout__shipping-form').innerHTML =
+          '<label><input type="radio" name="selectedShippingAddress" value="1" checked>Saved address</label>';
+        document.querySelector('.cart-order-summary__total').textContent = '$30.00';
+        document.querySelector('.checkout-estimate-shipping__price').textContent = '$10.00';
+        const same = document.createElement('input');
+        same.type = 'checkbox'; same.checked = true;
+        same.className = 'checkout-bill-to-shipping-address__checkbox';
+        document.body.append(same);
+      };
+      if (sessionStorage.getItem('fixture-signed-in')) renderCustomer();
+      document.getElementById('open-signin').onclick = async () => {
+        const modal = document.createElement('dialog');
+        const content = document.createElement('div');
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.setAttribute('aria-label', 'Close');
+        close.textContent = 'Close';
+        close.onclick = () => {
+          ${fault === 'cancel-input-loss' ? "document.getElementById('shipping_street').value = '';" : ''}
+          modal.close(); modal.remove();
+        };
+        modal.append(content, close);
+        document.body.append(modal);
+        modal.showModal();
+        await render.render(AuthCombine, { signInFormConfig: {
+          onSuccessCallback: () => {
+            sessionStorage.setItem('fixture-signed-in', 'true');
+            location.reload();
+          },
+        } })(content);
+      };
+    `,
+    actionSource: `
+      import { advanceSignIn, signInReport }
+        from ${JSON.stringify(actionModule)};
+      const progress = fixtureExtract(({document, window}) => ({
+        errors: window.fixtureErrors,
+        dialog: document.querySelector('dialog[open]')?.innerText,
+      }));
+      export const tick = actions(() => signInReport.current.pending
+        || signInReport.current.error || signInReport.current.stage === 'complete'
+        ? [pause()] : [advanceSignIn()]);
+    `,
+  });
+}
+
+test('checkout sign-in uses the real form for cancellation, rejection and a successful cart merge', async (context) => {
+  const result = await checkSignIn(context);
+  const queries = result.received.map((body) => {
+    try { return JSON.parse(body).query; } catch { return body; }
+  });
+  assert.deepEqual(result.violations, [], `${result.output}
+    ${JSON.stringify({
+    queries,
+    progress: result.progress.at(-1),
+    report: result.signInReports.at(-1),
+  })}`);
+  const report = result.signInReports.find((value) => value?.stage === 'complete');
+  assert.ok(report, `${result.output}\n${JSON.stringify(result.signInReports.at(-1))}`);
+  assert.equal(report.checks.rejected.rejectionObserved, true);
+  assert.ok(report.checks.rejected.feedback);
+  assert.equal(result.received.filter((body) => /generateCustomerToken/.test(body)).length, 2);
+  assert.ok(result.signInReports.some((value) => value?.checks.cancel));
+  assert.ok(
+    new Set(result.signInReports.map((value) => value?.page)).size >= 2,
+    'Successful UI sign-in must be verified even when checkout reloads.',
+  );
+  assert.ok(
+    result.signInReports.every((value) => !Object.keys(value?.observedCart || {}).length),
+    'Independent reads must not replace the page-observed cart.',
+  );
+});
+
+test('checkout sign-in cancellation detects guest input loss', async (context) => {
+  const result = await checkSignIn(context, 'cancel-input-loss');
+  assert.ok(result.violations.includes('cancelledSignInPreservesCheckout'), result.output);
+});
+
+test('checkout sign-in rejects a silent authentication failure', async (context) => {
+  const result = await checkSignIn(context, 'hidden-error');
+  assert.ok(result.violations.includes('rejectedSignInPreservesCheckout'), result.output);
+  assert.ok(result.signInReports.some((value) => value?.error?.includes('visible feedback')));
+});
+
+test('checkout sign-in detects a customer cart that lost the guest quantity', async (context) => {
+  const result = await checkSignIn(context, 'lost-cart');
+  assert.ok(result.violations.includes('signedInCheckoutMatchesCustomerCart'), result.output);
+});
+
+test('checkout sign-in specification loads as a complete Bombadil entry point', async (context) => {
+  const specificationPath = fileURLToPath(new URL('checkout-signin-specification.mjs', import.meta.url));
+  const result = await runProbeFixture(context, {
+    specificationPath,
+    properties: [],
+    path: '/checkout',
+    timeLimit: '5s',
+    graphql: { data: {} },
+    actionSource: `export * from ${JSON.stringify(specificationPath)};`,
+  });
+  assert.equal(result.code, 0, result.output);
+  assert.ok(result.signInReports.length > 0);
 });
 
 const countryResponse = {

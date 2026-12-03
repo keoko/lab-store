@@ -54,7 +54,7 @@ export function checkoutMode(window) {
   const sku = params.get('bombadil-sku') || defaultCheckoutSku;
   const customer = params.get('bombadil-customer');
   return {
-    customer: ['new', 'signout'].includes(customer) ? customer : 'guest',
+    customer: ['new', 'signout', 'signin'].includes(customer) ? customer : 'guest',
     sku: /^[\w-]{1,64}$/.test(sku) ? sku : defaultCheckoutSku,
   };
 }

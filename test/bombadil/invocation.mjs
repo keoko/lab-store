@@ -5,6 +5,7 @@ export function selectSpecification(options) {
   if (options.fuzz) return 'checkout-fuzz-specification.mjs';
   if (options.scope === 'pdp') return 'pdp-cart-specification.mjs';
   if (options.scope === 'checkout') {
+    if (options.customer === 'signin') return 'checkout-signin-specification.mjs';
     if (options.customer === 'signout') return 'checkout-signout-specification.mjs';
     if (options.verifyOrderData) return 'checkout-integrity-specification.mjs';
     return options.allowOrder ? 'checkout-order-specification.mjs' : 'checkout-specification.mjs';

@@ -5,6 +5,7 @@ import {
 } from './checkout-policy.mjs';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { isAllowedUrl, parseOptions } from './policy.mjs';
+import { signInRunProblems } from './checkout-signin-policy.mjs';
 
 const state = {
   path: '/checkout',
@@ -94,4 +95,37 @@ test('sign-out mode runs its own single-run checkout specification', () => {
     ['--scope', 'checkout', '--allow-cart', '--allow-order', '--customer', 'signout'],
     ['--scope', 'pdp', '--allow-cart', '--customer', 'signout'],
   ].forEach((args) => assert.throws(() => parseOptions(args), args.join(' ')));
+});
+
+test('checkout sign-in mode requires sandbox cart setup and forbids fuzzing or orders', () => {
+  const options = parseOptions(['--scope', 'checkout', '--allow-cart', '--customer', 'signin']);
+  assert.equal(selectSpecification(options), 'checkout-signin-specification.mjs');
+  assert.equal(new URL(buildArguments(
+    options,
+    '/tmp/trace.bin',
+    selectSpecification(options),
+  ).at(-2)).searchParams.get('bombadil-customer'), 'signin');
+  [
+    ['--scope', 'checkout', '--customer', 'signin'],
+    ['--scope', 'checkout', '--allow-cart', '--customer', 'signin', '--fuzz'],
+    ['--scope', 'checkout', '--allow-cart', '--customer', 'signin', '--allow-order'],
+    ['--scope', 'cart', '--allow-cart', '--customer', 'signin'],
+  ].forEach((args) => assert.throws(() => parseOptions(args), args.join(' ')));
+});
+
+test('sign-in results require all three completed checks and retain failures', () => {
+  const report = {
+    stage: 'complete',
+    checks: {
+      cancel: { differences: [] }, rejected: { differences: [] }, success: { differences: [] },
+    },
+  };
+  assert.deepEqual(signInRunProblems(report), []);
+  assert.ok(signInRunProblems().includes('success check incomplete'));
+  delete report.checks.rejected;
+  assert.ok(signInRunProblems(report).includes('rejected check incomplete'));
+  report.checks.rejected = { differences: ['guest cart changed'] };
+  assert.deepEqual(signInRunProblems(report), ['rejected: guest cart changed']);
+  report.pending = 'success';
+  assert.ok(signInRunProblems(report).includes('sign-in scenario incomplete'));
 });

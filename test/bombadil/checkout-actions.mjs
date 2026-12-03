@@ -30,7 +30,7 @@ async function setUpCustomer(window, target) {
       },
     });
     window.sessionStorage.setItem('bombadil-customer-email', email);
-    if (checkoutMode(window).customer === 'signout') {
+    if (['signout', 'signin'].includes(checkoutMode(window).customer)) {
       window.sessionStorage.setItem('bombadil-customer-password', password);
     }
     await getCustomerToken({ email, password, translations: { customerTokenErrorMessage: 'Sign-in failed' } });

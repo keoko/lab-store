@@ -1,6 +1,6 @@
 import { displayedAmount, serverCart } from './checkout-fuzz-policy.mjs';
 
-const methodCartFields = `is_virtual
+export const methodCartFields = `is_virtual
   prices { grand_total { value } }
   selected_payment_method { code }
   shipping_addresses {

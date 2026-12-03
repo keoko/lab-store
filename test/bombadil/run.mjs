@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { assertSandboxConfig, parseOptions } from './policy.mjs';
 import { buildArguments, selectSpecification } from './invocation.mjs';
 import { summarizeCampaign } from './campaign-report.mjs';
+import { signInRunProblems } from './checkout-signin-policy.mjs';
 
 const root = new URL('../../', import.meta.url);
 
@@ -138,6 +139,16 @@ async function run() {
     if (!checks.failure && !checks.cacheFailure && !checks.added) {
       console.error('No add to cart was verified; the run proves nothing about added lines.');
       process.exitCode = code || 1;
+    }
+  }
+  if (options.customer === 'signin') {
+    const report = await lastSnapshot('signInReport') || {};
+    await writeFile(new URL('signin.json', directory), `${JSON.stringify(report, null, 2)}\n`);
+    const problems = signInRunProblems(report);
+    console.info(`Checkout sign-in: ${Object.keys(report.checks || {}).join(', ') || 'no checks'}; see signin.json.`);
+    if (problems.length) {
+      console.error(`Sign-in coverage failed or incomplete: ${problems.join('; ')}`);
+      process.exitCode = code || (report.error ? 1 : 2);
     }
   }
   if (options.customer === 'signout') {

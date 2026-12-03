@@ -425,6 +425,53 @@ failed GraphQL calls, slowest GraphQL duration, and in-flight/failed `fetch`
 calls. The `fetch` probe is installed after the first snapshot of each page, so
 it can miss requests issued earlier.
 
+## Checkout sign-in form
+
+```sh
+npm run test:bombadil -- --scope checkout --allow-cart --customer signin --time-limit 2m
+```
+
+This single-run, no-order scenario exercises the checkout **Sign in** link and the
+installed AuthCombine dialog, including its real email/password inputs and submit
+button. SDK authentication is used only to set up a throwaway customer with one
+saved address and a customer cart. The scenario signs out, creates a guest cart,
+and fills guest checkout before testing the actual sign-in UI:
+
+- `cancelledSignInPreservesCheckout`: entering credentials and closing the dialog
+  must leave usable guest checkout, its entered fields, cart identity and fresh
+  backend line quantities unchanged.
+- `rejectedSignInPreservesCheckout`: an observed rejected credential request must
+  produce new visible feedback inside the sign-in dialog within four seconds.
+  Closing it must leave the same guest checkout and cart, without authentication.
+- `signedInCheckoutMatchesCustomerCart`: valid credentials must close the dialog,
+  remove the guest email field and expose Sign Out. Independent Commerce reads
+  verify the authenticated customer's identity, saved-address choices, the sum of
+  customer and guest line quantities (including variants/options), offered and
+  selected shipping methods, payment selection, Shipping and Total.
+- `signInScenarioCompletes`: the scenario must reach its final check within two
+  minutes. The runner also requires all three completed checks: a short run or a
+  missing/failed independent read cannot count as passing coverage.
+
+The `BombadilSignInCart` queries use low-level GraphQL with `cache: 'no-store'`;
+they do not update the drop-in cache or the probe's page-observed cart. Reads
+overlapping page requests, input changes or cart-owner changes are retried under
+a deadline. Sign-in field actions wait for the real password input's debounced
+controlled value before blurring/submitting. Merge baselines are persisted before
+the valid submission, so a checkout reload resumes verification without submitting
+credentials again.
+
+`signin.json` records completed checks and differences beside the trace. Order
+requests are blocked throughout; `--allow-order` and `--fuzz` are forbidden.
+Only synthetic accounts are used. Their random password remains in browser
+sessionStorage until successful UI sign-in; keep traces and storage local.
+No real-payment, MFA, CAPTCHA-challenge, cross-tab or ambiguous-order retry
+coverage is implied.
+
+Live sandbox validation completed all three paths with no differences: cancellation
+and an actual rejected login preserved guest checkout; valid UI sign-in merged one
+customer item and one guest item into quantity two, with $10 Shipping and $30 Total
+matching independent Commerce reads. No orders were attempted or placed.
+
 ## Checkout sign-out
 
 ```sh
