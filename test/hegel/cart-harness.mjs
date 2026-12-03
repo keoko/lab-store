@@ -290,7 +290,8 @@ export function createCartBackend({
   // request reprices it (see `repricesSelectedMethod`); checkout's queries never do. If the
   // method is no longer offered (`brokenMethod`), until the next change Commerce still reports
   // it as selected at its old rate, but a request that reprices it gets no selected method
-  // and an internal error; the next change clears it.
+  // and an internal error; the next change clears it. A saved billing address, plain or
+  // same as shipping, is such a change.
   const settleShipping = (cart) => {
     cart.staleAmount = undefined;
     cart.brokenMethod = false;
@@ -582,6 +583,7 @@ export function createCartBackend({
         if (errors.length) return { data: { [field]: null }, graphqlErrors: errors, errors };
         cart.billing = storedShippingAddress(billingAddress.address);
       }
+      settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
     // A method Commerce doesn't offer fails, and clears the one selected before.
