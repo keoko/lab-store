@@ -264,7 +264,11 @@ test(`sandbox: ${drop}`, { skip }, async () => {
 const STALE_METHOD = /^checkout shows the Commerce shipping address, rates and method$/;
 const rejectedMethod = 'checkout drops the selected method when Commerce clears it on a rejected selection';
 test(`known gap (rejected method): ${rejectedMethod}`, async () => {
-  await knownGap(() => runPageProperty(modelPage, unshrunk, { anyMethod: true }), STALE_METHOD);
+  // The gap needs a selected method and then an unoffered one, so it takes more cases to reach.
+  await knownGap(
+    () => runPageProperty(modelPage, { ...unshrunk, testCases: 500 }, { anyMethod: true }),
+    STALE_METHOD,
+  );
 });
 
 test(`sandbox: ${rejectedMethod}`, { skip, todo: 'known drop-in gap: a rejected method selection is not reconciled' }, async () => {
