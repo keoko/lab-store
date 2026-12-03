@@ -4,6 +4,7 @@ import { deliverEvents, loadDropin } from './dropin-realm.mjs';
 import {
   addressErrors, billingFromShipping, cartAddress, echoEmptyFields, storedShippingAddress,
 } from './checkout-harness.mjs';
+import { availabilityError, emailError } from './email.mjs';
 
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/sandbox-cart.json', import.meta.url), 'utf8'));
@@ -170,7 +171,8 @@ export const lineQuantities = (minValue = 1) => gs.oneOf(
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
 //   the guest cart, as Commerce's GetCartForUser and mergeCarts do. A customer cart's email
-//   is the customer's; a guest cart has none until one is set. Addresses saved on a customer
+//   is the customer's; a guest cart has none until a guest sets one Commerce accepts (see
+//   email.mjs); signed-in shoppers can't set one. Addresses saved on a customer
 //   cart stay out of the address book;
 // - the signed-in customer's address book, `addressBook`: entries with an `id`, the `address`
 //   as typed into a cart, and whether it is the default billing address. A cart address can be
@@ -183,7 +185,8 @@ export const lineQuantities = (minValue = 1) => gs.oneOf(
 // Responses to adds and updates can be held and delivered in any order.
 const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_CART_MUTATION',
   'APPLY_COUPONS_TO_CART_MUTATION', 'setShippingAddressOnCart',
-  'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart', 'setBillingAddress']);
+  'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart', 'setBillingAddress',
+  'setGuestEmail']);
 
 // Whether a request asks for the offered methods before the selected one and, unless it is a
 // mutation (whose response always has totals collected), collects totals (the cart's or an
@@ -370,7 +373,7 @@ export function createCartBackend({
     cart.prices.discounts = discount > 0 ? discountJson(discount) : null;
     cart.applied_coupons = coupon ? [{ code: coupon }] : null;
     Object.assign(cart, {
-      email: stored.customer ? CUSTOMER_EMAIL : null,
+      email: stored.customer ? CUSTOMER_EMAIL : stored.email ?? null,
       billing_address: stored.billing ? cartAddress(stored.billing) : null,
       available_payment_methods: [],
       selected_payment_method: { code: '', title: '', purchase_order_number: null },
@@ -670,12 +673,29 @@ export function createCartBackend({
       settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
+    // Commerce checks the email before the shopper and the cart.
+    setGuestEmail: ({ cartId, email }) => {
+      const field = 'setGuestEmailOnCart';
+      const invalid = emailError(email);
+      if (invalid) return failure(field, invalid, 'graphql-input');
+      if (backend.signedIn) return failure(field, 'The request is not allowed for logged in customers', 'graphql-input');
+      const { cart, error } = cartForUser(cartId, field);
+      if (error) return error;
+      cart.email = email;
+      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+    },
+    isEmailAvailable: ({ email }) => {
+      const invalid = availabilityError(email);
+      if (invalid) return failure('isEmailAvailable', invalid, 'graphql-input');
+      return { data: { isEmailAvailable: { is_email_available: true } } };
+    },
   };
 
   backend.fetch = (url, init = {}) => {
+    const params = new URL(url).searchParams;
     const { query, variables = {} } = init.body
       ? JSON.parse(init.body)
-      : { query: new URL(url).searchParams.get('query') };
+      : { query: params.get('query'), variables: JSON.parse(params.get('variables') ?? '{}') };
     const operation = query.match(/(?:mutation|query)\s+(\w+)/)?.[1];
     const resolver = resolvers[operation];
     repriced = repricesSelectedMethod(query);

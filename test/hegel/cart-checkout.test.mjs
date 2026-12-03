@@ -15,6 +15,7 @@ import {
   acceptedAddressIn, acceptedAddressInput, addressInput, savesWithError,
 } from './checkout-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
+import { emailInput } from './email.mjs';
 import { detects, knownGap } from './known-gap.mjs';
 import { loadCartAndCheckout, settle, tick } from './page-harness.mjs';
 import {
@@ -223,6 +224,12 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
       return run(state, `setShippingMethods(${carrier})`, () => state.page.setShippingMethods([
         { carrierCode: carrier, methodCode: carrier },
       ]));
+    },
+    // The checkout login form saves a guest's email; Commerce refuses invalid ones (see
+    // email.mjs) and any from a signed-in shopper.
+    setGuestEmail: (tc, state) => {
+      const email = tc.draw(emailInput, 'email');
+      return run(state, `setGuestEmailOnCart(${JSON.stringify(email)})`, () => state.page.setGuestEmailOnCart(email));
     },
     settle: async (_tc, state) => {
       await settle(state);

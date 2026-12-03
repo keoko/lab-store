@@ -31,6 +31,10 @@ export async function loadCartAndCheckout(transport, { mutate, signedIn = false 
     setShippingMethods: checkout.setShippingMethods,
     // `{ address }`, `{ customerAddressId }` or `{ sameAsShipping: true }`.
     setBillingAddress: checkout.setBillingAddress,
+    setGuestEmailOnCart: checkout.setGuestEmailOnCart,
+    isEmailAvailable: checkout.isEmailAvailable,
+    // The checkout login form's email check: it sends only emails that pass.
+    formAcceptsEmail: checkout.f,
     // The checkout form's "bill to shipping address" checkbox (on by default).
     setBillToShipping: (value) => checkout.n({ isBillToShipping: value }),
     publishedCart: () => events.lastPayload('cart/data') ?? null,
