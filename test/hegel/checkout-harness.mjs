@@ -294,13 +294,19 @@ function storedAddress(address, previous, { region }) {
   };
 }
 
+// The response of the mutation that saved typed `address` shows the fields sent empty as
+// empty, though Commerce stores them as null.
+export function echoEmptyFields(saved, address) {
+  FIELDS.filter((field) => address[field] === '').forEach((field) => { saved[field] = ''; });
+  const { region } = savedRegion(address);
+  if (region?.code === '') saved.region = region;
+}
+
 // The cart as the mutation that saved `address` returns it.
-function savedResponse(backend, address, key, { region, serverError }) {
+function savedResponse(backend, address, key, { serverError }) {
   const cart = backend.checkoutCart();
   if (serverError) return { errors: ['Internal server error'] };
-  const saved = key === 'shipping' ? cart.shipping_addresses[0] : cart.billing_address;
-  FIELDS.filter((field) => address[field] === '').forEach((field) => { saved[field] = ''; });
-  if (region?.code === '') saved.region = region;
+  echoEmptyFields(key === 'shipping' ? cart.shipping_addresses[0] : cart.billing_address, address);
   return { data: { cart } };
 }
 
@@ -325,7 +331,8 @@ export function cartAddress(address) {
     custom_attributes: [],
     fax: null,
     firstname: address.firstname,
-    id: 1,
+    // The address book entry it was copied from, if any.
+    id: address.customerAddressId ?? null,
     lastname: address.lastname,
     middlename: null,
     postcode: address.postcode,

@@ -1,4 +1,5 @@
-// Client for the ACCS sandbox. Only guest carts are created and changed; no orders are placed.
+// Client for the ACCS sandbox. Guest carts and throwaway customers are created and changed; no
+// orders are placed.
 export const SANDBOX_ENDPOINT = process.env.HEGEL_SANDBOX_ENDPOINT
   ?? 'https://na1-sandbox.api.commerce.adobe.com/2iVE9UAu5fDLqtjn39DZ9d/graphql';
 const STORE_HEADERS = {
@@ -33,7 +34,7 @@ export async function storedCart(cartId, { token } = {}) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
     total_quantity is_virtual email
     shipping_addresses {
-      firstname lastname street city postcode region { code } country { code }
+      id firstname lastname street city postcode region { code } country { code }
       available_shipping_methods { ${METHOD} }
       selected_shipping_method { ${METHOD} }
     }
@@ -42,7 +43,7 @@ export async function storedCart(cartId, { token } = {}) {
       ... on ConfigurableCartItem { configured_variant { sku } }
     } }
     prices { subtotal_excluding_tax { value } grand_total { value } }
-    billing_address { firstname lastname street city postcode region { code } country { code } }
+    billing_address { id firstname lastname street city postcode region { code } country { code } }
   } }`, { cartId }, { token });
   if (errors) throw new Error(errors.map(({ message }) => message).join('; '));
   return data.cart;

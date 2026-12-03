@@ -1,7 +1,8 @@
 // Runs the cart and checkout drop-ins together, as on the checkout page, against the cart model
 // and, with HEGEL_SANDBOX=1, against the ACCS sandbox:
 //   HEGEL_SANDBOX=1 node --test test/hegel/cart-checkout.test.mjs
-// Each sandbox test case uses a fresh guest cart; no orders are placed.
+// Each sandbox test case uses a fresh guest cart, or a fresh customer with a random address
+// book, deleted after the run; no orders are placed.
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -17,8 +18,11 @@ import { deliverEvents } from './dropin-realm.mjs';
 import { detects, knownGap } from './known-gap.mjs';
 import { loadCartAndCheckout, settle, tick } from './page-harness.mjs';
 import {
-  cartFromSandbox, createCustomer, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
+  cartFromSandbox, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
 } from './sandbox.mjs';
+import {
+  addressBook, addressIdFor, modelAddressBook, otherAddressId, removeCustomers, sandboxCustomer,
+} from './address-book.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
 const settings = {
@@ -62,9 +66,11 @@ const methodFromCommerce = (method) => [`${method.carrier_code} - ${method.metho
   exclTax: method.price_excl_tax?.value ?? null,
   inclTax: method.price_incl_tax?.value ?? null,
 }];
-// An address as checkout shows it and as Commerce stores it. Checkout drops empty street
-// lines, an empty postcode, and a region without a code.
+// An address as checkout shows it and as Commerce stores it, with the address book entry it
+// was copied from. Checkout drops empty street lines, an empty postcode, and a region without
+// a code.
 const addressFromCheckout = (address) => ({
+  id: address.id ?? null,
   firstName: address.firstName,
   lastName: address.lastName,
   street: address.street,
@@ -74,6 +80,7 @@ const addressFromCheckout = (address) => ({
   country: address.country.code,
 });
 const addressFromCommerce = (address) => ({
+  id: address.id ?? null,
   firstName: address.firstname,
   lastName: address.lastname,
   street: address.street.filter(Boolean),
@@ -134,6 +141,14 @@ async function run(state, label, call) {
   assert.equal(status === 'rejected', failed, `${label} reports ${status}, Commerce ${failed ? 'failed' : 'succeeded'}`);
 }
 
+// An address book entry the shopper picks, usually their own; another customer's or a missing
+// one, which Commerce rejects, stands for a stale page. Guests may send them too.
+const savedAddress = (tc, state, ids = addressIdFor(state.customer)) => ({
+  customerAddressId: tc.draw(ids, 'customer_address_id'),
+});
+const describe = (input) => input.address?.countryCode
+  ?? (input.customerAddressId ? `saved #${input.customerAddressId}` : 'same as shipping');
+
 const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
 
 // `clearCoupons` draws REPLACE with no codes, which the cart sends when the last coupon is
@@ -172,20 +187,30 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
       state.billToShipping = tc.draw(gs.booleans(), 'billToShipping');
       state.page.setBillToShipping(state.billToShipping);
     },
-    // Saving with bill to shipping on a virtual cart is a known gap with its own test below.
+    // A third of the addresses are picked from the address book (see `savedAddress`).
+    // A shipping save Commerce rejects with bill to shipping on, on a virtual cart or for a
+    // saved address that isn't the shopper's, is a known gap with its own test below.
     // Checkout bills to shipping until the shopper turns it off.
     setShippingAddress: (tc, state) => {
-      tc.assume(!(state.page.checkoutCart()?.isVirtual && (state.billToShipping ?? true)));
-      const address = tc.draw(shippingAddress, 'address');
-      return run(state, `setShippingAddress(${address.countryCode})`, () => state.page.setShippingAddress(address));
+      const billToShipping = state.billToShipping ?? true;
+      tc.assume(!(state.page.checkoutCart()?.isVirtual && billToShipping));
+      const ownIds = state.signedIn ? state.customer.book.map(({ id }) => id) : [];
+      const saved = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }), 'saved') === 0
+        && (!billToShipping || ownIds.length > 0);
+      const input = saved
+        ? savedAddress(tc, state, billToShipping ? gs.sampledFrom(ownIds) : undefined)
+        : { address: tc.draw(shippingAddress, 'address') };
+      return run(state, `setShippingAddress(${describe(input)})`, () => state.page.setShippingAddress(input));
     },
     // A virtual cart has no shipping address, so checkout asks for billing alone. The address
     // may be one Commerce rejects.
     setBillingAddress: (tc, state) => {
-      const input = tc.draw(gs.booleans(), 'same as shipping')
-        ? { sameAsShipping: true }
-        : { address: tc.draw(gs.oneOf(acceptedAddressInput, addressInput).filter((address) => !savesWithError(address)), 'billing') };
-      return run(state, `setBillingAddress(${input.address?.countryCode ?? 'same as shipping'})`, () => state.page.setBillingAddress(input));
+      const input = {
+        'same as shipping': () => ({ sameAsShipping: true }),
+        typed: () => ({ address: tc.draw(gs.oneOf(acceptedAddressInput, addressInput).filter((address) => !savesWithError(address)), 'billing') }),
+        saved: () => savedAddress(tc, state),
+      }[tc.draw(gs.sampledFrom(['same as shipping', 'typed', 'saved']), 'billing source')]();
+      return run(state, `setBillingAddress(${describe(input)})`, () => state.page.setBillingAddress(input));
     },
     // The shopper picks one of the methods checkout shows. With `anyMethod`, any configured
     // method may be sent, as from a stale page; Commerce rejects one it doesn't offer.
@@ -207,32 +232,40 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
   return { rules };
 }
 
-const modelPage = ({ signedIn }) => {
-  const transport = Object.assign(createCartBackend({ signedIn }), {
-    cartId: signedIn ? 'customer-cart' : 'cart-1', tickMs: 0,
-  });
-  return { transport, commerceCart: async () => transport.cartJson() };
+// `entries` is the signed-in customer's address book, or null for a guest.
+const modelPage = ({ entries }) => {
+  const customer = modelAddressBook(entries ?? []);
+  const transport = Object.assign(createCartBackend({
+    signedIn: Boolean(entries),
+    addressBook: customer.book,
+    otherAddressIds: [customer.otherAddressId],
+  }), { cartId: entries ? 'customer-cart' : 'cart-1', tickMs: 0 });
+  return { transport, customer, commerceCart: async () => transport.cartJson() };
 };
 // Signed-in pages use a throwaway customer each, deleted when the file's tests end.
-const customers = [];
-after(() => Promise.all(customers.map((customer) => customer.remove())));
-const sandboxPage = async ({ signedIn }) => {
+after(removeCustomers);
+const sandboxPage = async ({ entries }) => {
   const transport = sandboxFetch();
-  if (!signedIn) {
+  if (!entries) {
     transport.cartId = await createGuestCart();
-    return { transport, commerceCart: () => storedCart(transport.cartId) };
+    return {
+      transport,
+      customer: { otherAddressId: await otherAddressId() },
+      commerceCart: () => storedCart(transport.cartId),
+    };
   }
-  const customer = await createCustomer();
-  customers.push(customer);
+  const customer = await sandboxCustomer(entries);
   transport.token = customer.token;
   transport.cartId = (await customer.cart()).id;
-  return { transport, commerceCart: () => storedCart(transport.cartId, customer) };
+  return { transport, customer, commerceCart: () => storedCart(transport.cartId, customer) };
 };
 
-// Half the pages load signed in, on the customer's cart; the rest on a guest cart.
+// Half the pages load signed in, on the cart of a customer with a random address book; the
+// rest on a guest cart.
 async function openPage(tc, newPage, options = {}) {
   const signedIn = tc.draw(gs.booleans(), 'signed in');
-  const state = { ...await newPage({ signedIn }), signedIn, pending: [] };
+  const entries = signedIn ? tc.draw(addressBook, 'address book') : null;
+  const state = { ...await newPage({ entries }), signedIn, pending: [] };
   state.page = await loadCartAndCheckout(state.transport, { ...options, signedIn });
   await settle(state);
   return state;
@@ -251,7 +284,8 @@ async function runPageProperty(newPage, testSettings, {
     const page = machine({ anyMethod, clearCoupons });
     page.rules.toggleBillToShipping(tc, state);
     await page.rules.add(tc, state);
-    await page.rules.setShippingAddress(tc, state);
+    const address = tc.draw(shippingAddress, 'address');
+    await run(state, `setShippingAddress(${describe({ address })})`, () => state.page.setShippingAddress({ address }));
     await hegel.stateful.runAsync(tc, page, state, { stepCount: 8 });
     await settle(state);
     await settledCheck(state);
@@ -330,40 +364,49 @@ test(`sandbox: ${property}`, { skip }, async () => {
   await runPageProperty(sandboxPage, sandboxSettings, { clearCoupons: false });
 });
 
-// Commerce rejects a shipping address on a virtual cart, but with bill to shipping on, the same
-// request copies the address hidden since the cart became virtual into billing. The drop-in
-// rejects the call and publishes nothing, so checkout doesn't show the new billing address.
-async function runVirtualBillToShipping(newPage, testSettings) {
+// With bill to shipping on, checkout saves shipping and billing in one request, and Commerce
+// runs the billing field even when it rejects the shipping one: on a virtual cart, or for a
+// saved address that isn't the shopper's. Billing becomes a copy of the shipping address
+// Commerce already has (hidden on a virtual cart). The drop-in rejects the call and publishes
+// nothing, so checkout doesn't show the new billing address.
+async function runRejectedBillToShipping(newPage, testSettings) {
   await hegel.testAsync(async (tc) => {
     const state = await openPage(tc, newPage);
-    const { rules } = machine();
     const [virtualSku] = VIRTUAL;
     const sku = tc.draw(gs.sampledFrom(SKUS.filter((candidate) => !VIRTUAL.has(candidate))), 'sku');
     const quantity = (label) => tc.draw(gs.integers({ minValue: 1, maxValue: MAX_DRAWN }), label);
+    const virtual = tc.draw(gs.booleans(), 'virtual cart');
     state.page.setBillToShipping(false);
     await run(state, 'fill the cart', () => state.page.addProductsToCart([
-      { sku: virtualSku, quantity: quantity(virtualSku) }, { sku, quantity: quantity(sku) },
+      ...(virtual ? [{ sku: virtualSku, quantity: quantity(virtualSku) }] : []),
+      { sku, quantity: quantity(sku) },
     ]));
-    await rules.setShippingAddress(tc, state);
-    const { uid } = state.page.publishedCart().items.find((line) => line.sku === sku);
-    await run(state, `remove ${sku}`, () => state.page.updateProductsFromCart([{ uid, quantity: 0 }]));
+    const address = tc.draw(shippingAddress, 'address');
+    await run(state, 'setShippingAddress', () => state.page.setShippingAddress({ address }));
+    if (virtual) {
+      const { uid } = state.page.publishedCart().items.find((line) => line.sku === sku);
+      await run(state, `remove ${sku}`, () => state.page.updateProductsFromCart([{ uid, quantity: 0 }]));
+    }
     state.page.setBillToShipping(true);
-    const address = tc.draw(shippingAddress, 'new address');
-    await run(state, 'setShippingAddress on the virtual cart', () => state.page.setShippingAddress(address));
+    const own = state.signedIn ? state.customer.book.map(({ id }) => id) : [];
+    const input = virtual
+      ? { address: tc.draw(shippingAddress, 'new address') }
+      : { customerAddressId: tc.draw(addressIdFor(state.customer).filter((id) => !own.includes(id)), 'rejected address id') };
+    await run(state, `setShippingAddress(${describe(input)}) Commerce rejects`, () => state.page.setShippingAddress(input));
     await settledCheck(state);
   }, testSettings);
 }
 
-const virtualBilling = 'checkout shows the billing address Commerce saves when it rejects shipping on a virtual cart';
-test(`known gap (virtual bill to shipping): ${virtualBilling}`, async () => {
+const rejectedBilling = 'checkout shows the billing address Commerce saves when it rejects a bill-to-shipping save';
+test(`known gap (rejected bill to shipping): ${rejectedBilling}`, async () => {
   await knownGap(
-    () => runVirtualBillToShipping(modelPage, unshrunk),
+    () => runRejectedBillToShipping(modelPage, unshrunk),
     /^checkout shows the Commerce billing address$/,
   );
 });
 
-test(`sandbox: ${virtualBilling}`, { skip, todo: 'known drop-in gap: a rejected bill-to-shipping save is not reconciled' }, async () => {
-  await runVirtualBillToShipping(sandboxPage, { ...sandboxSettings, phases: unshrunk.phases });
+test(`sandbox: ${rejectedBilling}`, { skip, todo: 'known drop-in gap: a rejected bill-to-shipping save is not reconciled' }, async () => {
+  await runRejectedBillToShipping(sandboxPage, { ...sandboxSettings, phases: unshrunk.phases });
 });
 
 // When a cart ships again, Commerce restores the method selected before it became virtual,
@@ -385,7 +428,7 @@ async function runRestoredMethod(newPage, testSettings) {
       { sku: virtualSku, quantity: quantity(virtualSku) }, { sku, quantity: quantity(sku) },
     ]));
     const address = tc.draw(freeShippingAddress, 'address');
-    await run(state, 'setShippingAddress', () => state.page.setShippingAddress(address));
+    await run(state, 'setShippingAddress', () => state.page.setShippingAddress({ address }));
     await run(state, 'setShippingMethods(freeshipping)', () => state.page.setShippingMethods([
       { carrierCode: 'freeshipping', methodCode: 'freeshipping' },
     ]));
@@ -492,7 +535,7 @@ test('sandbox: a stale checkout refresh does not hide a newer shipping address',
   track(state.page.addProductsToCart([{ sku: 'ADB174', quantity: 1 }]));
   transport.deliver(await waitFor('ADD_PRODUCTS_TO_CART_MUTATION'));
   await waitFor('getCart');
-  track(state.page.setShippingAddress(ADDRESSES.Austin));
+  track(state.page.setShippingAddress({ address: ADDRESSES.Austin }));
   transport.deliver(await waitFor('setShippingAddressOnCartAndUseAsBilling'));
   await Promise.allSettled(state.pending);
   await deliverEvents();

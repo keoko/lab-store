@@ -26,9 +26,10 @@ export async function loadCartAndCheckout(transport, { mutate, signedIn = false 
     addProductsToCart: cart.addProductsToCart,
     updateProductsFromCart: cart.updateProductsFromCart,
     applyCouponsToCart: cart.applyCouponsToCart,
-    setShippingAddress: (address) => checkout.setShippingAddress({ address }),
+    // `{ address }` or `{ customerAddressId }`.
+    setShippingAddress: checkout.setShippingAddress,
     setShippingMethods: checkout.setShippingMethods,
-    // `{ address }` or `{ sameAsShipping: true }`.
+    // `{ address }`, `{ customerAddressId }` or `{ sameAsShipping: true }`.
     setBillingAddress: checkout.setBillingAddress,
     // The checkout form's "bill to shipping address" checkbox (on by default).
     setBillToShipping: (value) => checkout.n({ isBillToShipping: value }),

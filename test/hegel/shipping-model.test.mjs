@@ -1,11 +1,13 @@
 // Checks the shipping methods of the in-memory cart backend against the ACCS sandbox: the same
 // random sequence of cart changes, shipping and billing addresses and method selections goes to
 // both, and whether the cart is virtual, the methods offered, the method selected, the billing
-// address and the grand total must agree.
+// address and the grand total must agree. A case may be signed in, with a random address book,
+// and send saved addresses by `customer_address_id`.
 //   HEGEL_SANDBOX=1 node --test test/hegel/shipping-model.test.mjs
-// Each test case uses a fresh guest cart; no orders are placed.
+// Each test case uses a fresh guest cart, or a fresh customer deleted after the run; no orders
+// are placed.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
@@ -18,6 +20,9 @@ import {
 import {
   createGuestCart, gql, lineSku, sandboxEnabled, storedCart,
 } from './sandbox.mjs';
+import {
+  addressBook, addressIdFor, otherAddressId, removeCustomers, sandboxCustomer,
+} from './address-book.mjs';
 
 const skip = !sandboxEnabled && 'set HEGEL_SANDBOX=1 to run against the ACCS sandbox';
 const settings = {
@@ -29,9 +34,10 @@ const PRICE = 'currency value';
 const METHOD = `carrier_code carrier_title method_code method_title amount { ${PRICE} }
   price_excl_tax { ${PRICE} } price_incl_tax { ${PRICE} }`;
 const TOTALS = 'prices { grand_total { value } }';
-const BILLING = 'billing_address { firstname lastname street city postcode region { code } country { code } }';
+const ADDRESS = 'id firstname lastname street city postcode telephone region { code label } country { code }';
+const BILLING = `billing_address { ${ADDRESS} }`;
 const SHIPPING_ADDRESSES = `shipping_addresses {
-    country { code }
+    ${ADDRESS}
     available_shipping_methods { ${METHOD} available error_message }
     selected_shipping_method { ${METHOD} }
   }`;
@@ -59,18 +65,28 @@ const MUTATIONS = {
     setShippingMethodsOnCart(input: { cart_id: $cartId, shipping_methods: $shippingMethods }) { ${CART} } }`],
 };
 
-const billingOf = ({
-  firstname, lastname, street, city, postcode, region, country,
+const addressOf = ({
+  id, firstname, lastname, street, city, postcode, telephone, region, country,
 }) => ({
-  firstname, lastname, street, city, postcode, region: region?.code ?? null, country: country.code,
+  id,
+  firstname,
+  lastname,
+  street,
+  city,
+  postcode,
+  telephone,
+  region: region?.code ?? null,
+  regionLabel: region?.label ?? null,
+  country: country.code,
 });
+
 // Shipping as shoppers see it: where to, which methods at what price, which one is chosen.
 const shippingOf = (cart) => cart && {
   virtual: cart.is_virtual,
   grandTotal: cart.prices.grand_total.value,
-  billing: cart.billing_address && billingOf(cart.billing_address),
+  billing: cart.billing_address && addressOf(cart.billing_address),
   addresses: cart.shipping_addresses.map((address) => ({
-    country: address.country.code,
+    ...addressOf(address),
     available: address.available_shipping_methods,
     selected: address.selected_shipping_method,
   })),
@@ -81,34 +97,52 @@ const outcome = (field, { data, errors }) => ({
   response: shippingOf(data?.[field]?.cart),
 });
 
-function sides() {
-  const backend = createCartBackend();
+function sides(customer) {
+  const backend = createCartBackend(customer ? {
+    signedIn: true, addressBook: customer.book, otherAddressIds: [customer.otherAddressId],
+  } : {});
+  const modelCartId = customer ? 'customer-cart' : 'cart-1';
+  const token = customer ? { token: customer.token } : {};
   const model = {
     send: async (operation, variables) => (await backend.fetch('https://commerce.test/graphql', {
       method: 'POST',
       body: JSON.stringify({
         // The sandbox's query, named for the model's resolver; its field order matters.
         query: MUTATIONS[operation][2].replace(/^mutation/, `mutation ${MUTATIONS[operation][1]}`),
-        variables: { ...variables, cartId: 'cart-1' },
+        variables: { ...variables, cartId: modelCartId },
       }),
     })).json(),
-    uids: async () => Object.fromEntries(backend.carts.get('cart-1').lines
+    uids: async () => Object.fromEntries(backend.carts.get(modelCartId).lines
       .map(({ sku, uid }) => [sku, uid])),
     stored: async () => shippingOf(backend.cartJson()),
   };
   const sandbox = {
     send: (operation, variables) => gql(MUTATIONS[operation][2], {
       ...variables, cartId: sandbox.cartId,
-    }),
-    uids: async () => Object.fromEntries((await storedCart(sandbox.cartId)).itemsV2.items
+    }, token),
+    uids: async () => Object.fromEntries((await storedCart(sandbox.cartId, token)).itemsV2.items
       .map((item) => [lineSku(item), item.uid])),
     stored: async () => shippingOf((await gql(
       `query ($cartId: String!) { cart(cart_id: $cartId) { ${STORED_FIELDS} } }`,
       { cartId: sandbox.cartId },
+      token,
     )).data.cart),
   };
   return { model, sandbox };
 }
+
+// An address book entry's id, sometimes sent with a typed address too, which Commerce rejects.
+// Guests may send them too.
+function savedAddressInput(tc, state) {
+  const id = tc.draw(addressIdFor(state.customer), 'customer_address_id');
+  const typed = tc.draw(gs.integers({ minValue: 0, maxValue: 5 }), 'also typed') === 0;
+  return {
+    customer_address_id: id,
+    ...(typed && { address: mutationAddress(tc.draw(acceptedAddressInput, 'typed too')) }),
+  };
+}
+
+after(removeCustomers);
 
 const carriers = [...Object.keys(SHIPPING), 'ups'];
 const rules = {
@@ -143,19 +177,24 @@ const rules = {
     await state.compare('APPLY', () => ({ couponCodes, type }));
   },
   setAddress: async (tc, state) => {
-    const address = mutationAddress(tc.draw(acceptedAddressInput, 'address'));
+    const shippingAddress = tc.draw(gs.integers({ minValue: 0, maxValue: 2 }), 'saved') === 0
+      ? savedAddressInput(tc, state)
+      : { address: mutationAddress(tc.draw(acceptedAddressInput, 'address')) };
     const operation = tc.draw(gs.sampledFrom(['ADDRESS', 'SHIP_AND_BILL']), 'with billing');
-    await state.compare(operation, () => ({ shippingAddress: { address } }));
+    await state.compare(operation, () => ({ shippingAddress }));
   },
   // A billing address of its own, which Commerce may reject, or a copy of the shipping address.
   // Addresses Commerce saves and then fails on are known gaps (see checkout-addresses.test.mjs).
   setBilling: async (tc, state) => {
-    const billingAddress = tc.draw(gs.booleans(), 'same as shipping')
-      ? { same_as_shipping: true }
-      : {
+    const source = tc.draw(gs.sampledFrom(['same as shipping', 'typed', 'saved']), 'billing source');
+    const billingAddress = {
+      'same as shipping': () => ({ same_as_shipping: true }),
+      typed: () => ({
         address: mutationAddress(tc.draw(gs.oneOf(acceptedAddressInput, addressInput)
           .filter((input) => !savesWithError(input)), 'billing')),
-      };
+      }),
+      saved: () => savedAddressInput(tc, state),
+    }[source]();
     await state.compare('BILLING', () => ({ billingAddress }));
   },
   // Usually one method, as the drop-in sends; Commerce rejects none or several.
@@ -173,10 +212,14 @@ const rules = {
 };
 
 // Sends one mutation to both sides, then compares the responses and the stored carts.
-async function newComparison() {
-  const { model, sandbox } = sides();
-  sandbox.cartId = await createGuestCart();
+async function newComparison(tc) {
+  const customer = tc.draw(gs.booleans(), 'signed in')
+    ? await sandboxCustomer(tc.draw(addressBook, 'address book'))
+    : null;
+  const { model, sandbox } = sides(customer);
+  sandbox.cartId = customer ? (await customer.cart()).id : await createGuestCart();
   return {
+    customer: customer ?? { otherAddressId: await otherAddressId() },
     compare: async (operation, variablesFor) => {
       const [field] = MUTATIONS[operation];
       const sandboxVariables = await variablesFor(sandbox);
@@ -187,6 +230,8 @@ async function newComparison() {
       assert.deepEqual(actual, expected, `${field} responds like Commerce`);
       assert.deepEqual(await model.stored(), await sandbox.stored(), `${field} leaves Commerce's shipping`);
     },
+    // The cart before any change: a customer cart may start with a billing address.
+    compareStored: async () => assert.deepEqual(await model.stored(), await sandbox.stored(), 'a new cart is like Commerce\'s'),
   };
 }
 
@@ -194,7 +239,8 @@ async function newComparison() {
 // with both and a method choice, then runs random steps.
 test('sandbox: the in-memory shipping methods behave like Commerce', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
-    const state = await newComparison();
+    const state = await newComparison(tc);
+    await state.compareStored();
     await rules.add(tc, state);
     await rules.setAddress(tc, state);
     await rules.setMethods(tc, state);
@@ -208,7 +254,8 @@ test('sandbox: the in-memory shipping methods behave like Commerce', { skip }, a
 // (emptying the cart among them), and adds an item back.
 test('sandbox: free shipping is dropped like Commerce drops it', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
-    const state = await newComparison();
+    const state = await newComparison(tc);
+    await state.compareStored();
     const cartItems = ['ADB174', 'ADB150', 'ADB156', 'ADB216'].map((sku) => {
       const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), sku);
       return { sku, quantity };
@@ -246,7 +293,8 @@ test('sandbox: free shipping is dropped like Commerce drops it', { skip }, async
 // changes and adds an item back.
 test('sandbox: a virtual cart hides and restores shipping like Commerce', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
-    const state = await newComparison();
+    const state = await newComparison(tc);
+    await state.compareStored();
     const [virtualSku] = VIRTUAL;
     const physical = SKUS.filter((sku) => !VIRTUAL.has(sku));
     const cartItems = [virtualSku, ...physical].map((sku) => ({

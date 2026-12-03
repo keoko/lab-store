@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import * as gs from '@hegeldev/hegel/generators';
 import { deliverEvents, loadDropin } from './dropin-realm.mjs';
 import {
-  addressErrors, billingFromShipping, cartAddress, storedShippingAddress,
+  addressErrors, billingFromShipping, cartAddress, echoEmptyFields, storedShippingAddress,
 } from './checkout-harness.mjs';
 
 // A real ACCS sandbox cart response, so the fake backend returns what transformCart expects.
@@ -172,6 +172,11 @@ export const lineQuantities = (minValue = 1) => gs.oneOf(
 //   the guest cart, as Commerce's GetCartForUser and mergeCarts do. A customer cart's email
 //   is the customer's; a guest cart has none until one is set. Addresses saved on a customer
 //   cart stay out of the address book;
+// - the signed-in customer's address book, `addressBook`: entries with an `id`, the `address`
+//   as typed into a cart, and whether it is the default billing address. A cart address can be
+//   copied from an entry by `customer_address_id`, and keeps that id (a typed address has
+//   none). The customer cart starts with a copy of the default billing address; the default
+//   shipping address isn't copied. `otherAddressIds` are other customers' entries;
 // - a configurable product's variant is chosen by its parent SKU and `selected_options`, and
 //   each variant is its own cart line. An add without one value per option, or of an
 //   out-of-stock variant, is a `user_errors` entry.
@@ -198,9 +203,15 @@ export const CUSTOMER_EMAIL = 'shopper@example.com';
 // The error Commerce returns for a restored method it no longer offers (see `settleShipping`).
 const BROKEN_METHOD = { message: 'Internal server error', extensions: { service: 'core_saas' } };
 
+// A cart address copied from the address book: Commerce saves it as new, and keeps the id.
+// The book trims the phone as a billing copy of the shipping address does.
+const savedAddressCopy = ({ id, address }) => ({
+  ...billingFromShipping(storedShippingAddress(address)), customerAddressId: id,
+});
+
 export function createCartBackend({
   maxLineQuantity = MAX_LINE_QUANTITY, holdResponses = false, customerLines = [],
-  signedIn = false,
+  signedIn = false, addressBook = [], otherAddressIds = [],
 } = {}) {
   let nextUid = 1;
   // Commerce uids are base64 item IDs.
@@ -211,6 +222,10 @@ export function createCartBackend({
     }],
     ['customer-cart', {
       coupons: [],
+      billing: (() => {
+        const entry = addressBook.find(({ defaultBilling }) => defaultBilling);
+        return entry ? savedAddressCopy(entry) : undefined;
+      })(),
       lines: customerLines.map(({ sku, quantity }) => ({ uid: newUid(), sku, quantity })),
       active: true,
       customer: true,
@@ -385,7 +400,33 @@ export function createCartBackend({
     return { cart };
   };
 
+  // The address a shipping or billing input names: typed, or an address book entry by
+  // `customer_address_id` (0 counts as none).
+  const inputAddress = (field, kind, input) => {
+    const { customer_address_id: id, address } = input;
+    const fail = (message, category) => ({ error: failure(field, message, category) });
+    if (id && address) return fail(`The ${kind} address cannot contain "customer_address_id" or "customer_address_uid" together with "address".`, 'graphql-input');
+    if (!id) return { address };
+    if (!backend.signedIn) return fail("The current customer isn't authorized.", 'graphql-authorization');
+    const entry = addressBook.find((saved) => saved.id === id);
+    if (entry) return { saved: savedAddressCopy(entry) };
+    return otherAddressIds.includes(id)
+      ? fail(`Current customer does not have permission to address with ID "${id}"`, 'graphql-authorization')
+      : fail(`Could not find a address with ID "${id}"`, 'graphql-no-such-entity');
+  };
+
   const overMaximum = 'The requested qty exceeds the maximum qty allowed in shopping cart';
+
+  // A change Commerce saves to a customer cart that ships, with no shipping address, ships it
+  // to a copy of the default shipping entry, even if the change empties the cart or makes it
+  // virtual (the copy is then hidden). `shipped` is whether the cart shipped before the change.
+  const defaultShipping = addressBook.find((entry) => entry.defaultShipping);
+  const shipsBefore = (cart) => cart.lines.length > 0 && !isVirtual(cart.lines);
+  const shipToDefault = (cart, shipped) => {
+    if (cart.customer && shipped && !cart.shipping && defaultShipping) {
+      cart.shipping = savedAddressCopy(defaultShipping);
+    }
+  };
 
   const resolvers = {
     STORE_CONFIG_QUERY: () => ({ data: { storeConfig: fixture.storeConfig } }),
@@ -445,6 +486,7 @@ export function createCartBackend({
         return variant?.inStock ? variant.sku : undefined;
       };
       const userErrors = [];
+      const shipped = shipsBefore(cart);
       cartItems.forEach((item) => {
         const sku = lineSku(item);
         if (!sku) {
@@ -470,12 +512,14 @@ export function createCartBackend({
           });
         }
       });
+      const committed = userErrors.length < cartItems.length;
+      if (committed) shipToDefault(cart, shipped);
       settleShipping(cart);
       return {
         data: {
           addProductsToCart: { cart: cartJson(cartId, cart.lines), user_errors: userErrors },
         },
-        committed: userErrors.length < cartItems.length,
+        committed,
         errors: userErrors,
       };
     },
@@ -501,6 +545,7 @@ export function createCartBackend({
       }
       const codes = (type === 'REPLACE' ? couponCodes : added).map(couponCode);
       cart.coupons = [...new Set([...(type === 'REPLACE' ? [] : cart.coupons), ...codes])];
+      shipToDefault(cart, shipsBefore(cart));
       settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
@@ -531,9 +576,11 @@ export function createCartBackend({
         requested[index].quantity = quantity;
         return true;
       });
+      const shipped = shipsBefore(cart);
       if (!error) cart.lines = requested;
       // Emptying the cart drops its coupons.
       if (!error && requested.length === 0) cart.coupons = [];
+      if (!error) shipToDefault(cart, shipped);
       settleShipping(cart);
       return {
         data: {
@@ -544,14 +591,18 @@ export function createCartBackend({
       };
     },
     // Only addresses Commerce accepts are modeled here; checkout-harness.mjs models the rest.
-    setShippingAddressOnCart: ({ cartId, shippingAddress: { address } }) => {
+    setShippingAddressOnCart: ({ cartId, shippingAddress }) => {
       const field = 'setShippingAddressesOnCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
+      const { address, saved, error: inputError } = inputAddress(field, 'shipping', shippingAddress);
+      if (inputError) return inputError;
       if (isVirtual(cart.lines)) return failure(field, 'Shipping address is not allowed on cart: cart contains no items for shipment.', 'graphql-no-such-entity');
-      cart.shipping = storedShippingAddress(address, cart.shipping);
+      cart.shipping = saved ?? storedShippingAddress(address, cart.shipping);
       settleShipping(cart);
-      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+      const json = cartJson(cartId, cart.lines);
+      if (!saved) echoEmptyFields(json.shipping_addresses[0], address);
+      return { data: { [field]: { cart: json } }, committed: true };
     },
     // Checkout's save when billing is the shipping address: the billing field runs even when
     // the shipping field fails. On a virtual cart the shipping field fails, and the billing
@@ -574,17 +625,23 @@ export function createCartBackend({
       const field = 'setBillingAddressOnCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
+      // The copy of the shipping address is typed, even if that address was saved.
       if (billingAddress.same_as_shipping) {
         if (!cart.shipping) return failure(field, 'Could not use the "same_as_shipping" option, because the shipping address has not been set.', 'graphql-input');
-        cart.billing = billingFromShipping(cart.shipping);
+        cart.billing = { ...billingFromShipping(cart.shipping), customerAddressId: undefined };
       } else {
-        const errors = addressErrors(billingAddress.address, 'billing')
+        const { saved, error: inputError } = inputAddress(field, 'billing', billingAddress);
+        if (inputError) return inputError;
+        const errors = saved ? [] : addressErrors(billingAddress.address, 'billing')
           .map((message) => ({ message, path: [], extensions: { category: 'graphql-input' } }));
         if (errors.length) return { data: { [field]: null }, graphqlErrors: errors, errors };
-        cart.billing = storedShippingAddress(billingAddress.address);
+        cart.billing = saved ?? storedShippingAddress(billingAddress.address);
       }
+      shipToDefault(cart, shipsBefore(cart));
       settleShipping(cart);
-      return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
+      const json = cartJson(cartId, cart.lines);
+      if (billingAddress.address) echoEmptyFields(json.billing_address, billingAddress.address);
+      return { data: { [field]: { cart: json } }, committed: true };
     },
     // A method Commerce doesn't offer fails, and clears the one selected before.
     setShippingMethodsOnCart: ({ cartId, shippingMethods }) => {
