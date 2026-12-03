@@ -7,9 +7,10 @@ import {
   pricesFromBackend, pricesFromModel, salableOptions, selectedOptions,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
-import { knownGap } from './known-gap.mjs';
+import { detects, knownGap } from './known-gap.mjs';
 import { track } from './calls.mjs';
 
+const PUBLISHED = /^the published cart matches the backend cart$/;
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
 const ACCEPTING_LIMIT = 1000;
 
@@ -185,10 +186,8 @@ test('the cart property detects an add that publishes the previous cart', async 
   const stalePublish = (url, text) => (url.pathname.endsWith('/storefront-cart/api.js')
     ? text.replace('f.emit("cart/data",o),o){const _=o.items.filter(a=>!u.some(d=>d.sku', 'f.emit("cart/data",i),o){const _=o.items.filter(a=>!u.some(d=>d.sku')
     : text);
-  await assert.rejects(runCartProperty({ mutate: stalePublish }), assert.AssertionError);
+  await detects(() => runCartProperty({ mutate: stalePublish }), PUBLISHED);
 });
-
-const PUBLISHED = /^the published cart matches the backend cart$/;
 
 // Confirmed against the sandbox: Commerce saves the valid items of an add and reports the
 // rest in `user_errors`, but the drop-in publishes nothing.

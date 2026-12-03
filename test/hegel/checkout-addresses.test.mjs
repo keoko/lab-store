@@ -6,7 +6,7 @@ import {
   acceptedAddressInput, addressFromBackend, addressFromModel, addressInput, createBackend,
   loadCheckout, savesWithError,
 } from './checkout-harness.mjs';
-import { knownGap } from './known-gap.mjs';
+import { detects, knownGap } from './known-gap.mjs';
 import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
@@ -93,7 +93,10 @@ test('the address property detects a queue that publishes a stale successful res
   const staleQueue = (url, text) => (url.pathname.endsWith('/storefront-checkout/api.js')
     ? text.replace('o.resolve(a),n=a', 'o.resolve(a),n=n??a')
     : text);
-  await assert.rejects(runAddressProperty({ faults: ['none'], mutate: staleQueue }), assert.AssertionError);
+  await detects(
+    () => runAddressProperty({ faults: ['none'], mutate: staleQueue }),
+    /^published checkout addresses match the backend cart$/,
+  );
 });
 
 // Confirmed against the sandbox: with bill-to-shipping on, a rejected shipping address still

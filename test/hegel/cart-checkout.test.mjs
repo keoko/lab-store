@@ -7,12 +7,12 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  COUPONS, SHIPPING, SKUS, cartFromModel, createCartBackend, pricesFromModel,
-  shippingFailsOverLimit,
+  CONFIGURABLE, COUPONS, SHIPPING, SKUS, cartFromModel, createCartBackend, pricesFromModel,
+  salableOptions, shippingFailsOverLimit,
 } from './cart-harness.mjs';
 import { acceptedAddressIn, acceptedAddressInput, savesWithError } from './checkout-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
-import { knownGap } from './known-gap.mjs';
+import { detects, knownGap } from './known-gap.mjs';
 import { loadCartAndCheckout, settle, tick } from './page-harness.mjs';
 import {
   cartFromSandbox, createGuestCart, sandboxEnabled, sandboxFetch, storedCart,
@@ -42,32 +42,42 @@ const shippingAddress = gs.oneOf(
   acceptedAddressInput,
 ).filter((input) => !savesWithError(input));
 
-// Shipping as checkout shows it and as Commerce stores it: country, the rate of each offered
-// method, and the selected method with its rate.
+// Shipping as checkout shows it and as Commerce stores it: country, the offered methods, and
+// the selected method, each with its titles, amount and prices with and without tax.
+const methodFromCheckout = (method) => [`${method.carrier.code} - ${method.code}`, {
+  carrierTitle: method.carrier.title,
+  title: method.title,
+  amount: method.amount.value,
+  exclTax: method.amountExclTax?.value ?? null,
+  inclTax: method.amountInclTax?.value ?? null,
+}];
+const methodFromCommerce = (method) => [`${method.carrier_code} - ${method.method_code}`, {
+  carrierTitle: method.carrier_title,
+  title: method.method_title,
+  amount: method.amount.value,
+  exclTax: method.price_excl_tax?.value ?? null,
+  inclTax: method.price_incl_tax?.value ?? null,
+}];
 const shippingFromCheckout = (cart) => {
   const address = cart?.shippingAddresses?.[0];
   if (!address) return null;
-  const rates = Object.fromEntries((address.availableShippingMethods ?? [])
-    .map(({ carrier, amount }) => [carrier.code, amount.value]));
   const selected = address.selectedShippingMethod;
   return {
     country: address.country.code,
     city: address.city,
-    rates,
-    selected: selected ? { [selected.carrier.code]: selected.amount.value } : null,
+    rates: Object.fromEntries((address.availableShippingMethods ?? []).map(methodFromCheckout)),
+    selected: selected ? Object.fromEntries([methodFromCheckout(selected)]) : null,
   };
 };
 const shippingFromCommerce = (cart) => {
   const address = cart.shipping_addresses[0];
   if (!address) return null;
-  const rates = Object.fromEntries(address.available_shipping_methods
-    .map(({ carrier_code: carrier, amount }) => [carrier, amount.value]));
   const selected = address.selected_shipping_method;
   return {
     country: address.country.code,
     city: address.city,
-    rates,
-    selected: selected ? { [selected.carrier_code]: selected.amount.value } : null,
+    rates: Object.fromEntries(address.available_shipping_methods.map(methodFromCommerce)),
+    selected: selected ? Object.fromEntries([methodFromCommerce(selected)]) : null,
   };
 };
 
@@ -79,21 +89,39 @@ async function settledCheck({ commerceCart, page }) {
   assert.equal(pricesFromModel(page.publishedCart()).grandTotal, stored.prices.grand_total.value, 'the cart total includes the Commerce shipping rate');
 }
 
-// A rejected change is fine here; the check is that the page agrees with Commerce after it.
-async function run(state, call) {
-  const pending = call().catch(() => {}).finally(() => { pending.done = true; });
+// Runs one shopper action until the page is quiet. The action must reject exactly when
+// Commerce reports an error for one of its requests.
+async function run(state, label, call) {
+  const first = state.transport.requests.length;
+  const pending = call().then(() => 'fulfilled', () => 'rejected');
+  pending.then(() => { pending.done = true; });
   state.pending.push(pending);
   await settle(state);
+  const status = await pending;
+  const failed = state.transport.requests.slice(first).some(({ errors }) => errors.length > 0);
+  assert.equal(status === 'rejected', failed, `${label} reports ${status}, Commerce ${failed ? 'failed' : 'succeeded'}`);
 }
 
-function machine({ anyMethod = false } = {}) {
+const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
+
+// `clearCoupons` draws REPLACE with no codes, which the cart sends when the last coupon is
+// removed. The sandbox sometimes fails it with `Internal server error` (see the README), so
+// sandbox runs leave it out.
+function machine({ anyMethod = false, clearCoupons = true } = {}) {
   const lines = (state) => state.page.publishedCart()?.items ?? [];
   const rules = {
-    // Adds over the limit are rejected as a whole.
+    // One add may take the cart past the limit (each new line is checked on its own); a line
+    // over it rejects the whole add.
     add: (tc, state) => {
-      const sku = tc.draw(gs.sampledFrom(SKUS), 'sku');
-      const quantity = tc.draw(gs.integers({ minValue: 1, maxValue: MAX_QUANTITY }), 'quantity');
-      return run(state, () => state.page.addProductsToCart([{ sku, quantity }]));
+      const items = tc.draw(gs.arrays(gs.composite((inner) => {
+        const sku = inner.draw(gs.sampledFrom([...SKUS, CONFIGURABLE.sku]), 'sku');
+        return {
+          sku,
+          quantity: inner.draw(gs.integers({ minValue: 1, maxValue: MAX_QUANTITY }), 'quantity'),
+          ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(salableOptions, 'options') }),
+        };
+      }), { minSize: 1, maxSize: 2 }), 'items');
+      return run(state, `addProductsToCart(${JSON.stringify(items)})`, () => state.page.addProductsToCart(items));
     },
     // An update over the cart's 3-unit limit publishes the unsaved quantity (a known gap, see
     // cart.test.mjs), so only removals and quantities within the limit are drawn.
@@ -101,20 +129,28 @@ function machine({ anyMethod = false } = {}) {
       if (lines(state).length === 0) return undefined;
       const line = tc.draw(gs.sampledFrom(lines(state)), 'line');
       const others = cartFromModel(state.page.publishedCart()).totalQuantity - line.quantity;
-      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: MAX_QUANTITY - others }), 'quantity');
-      return run(state, () => state.page.updateProductsFromCart([{ uid: line.uid, quantity }]));
+      const quantity = tc.draw(gs.integers({
+        minValue: 0, maxValue: Math.max(0, MAX_QUANTITY - others),
+      }), 'quantity');
+      return run(state, `updateProductsFromCart(${line.sku}→${quantity})`, () => state.page.updateProductsFromCart([{ uid: line.uid, quantity }]));
     },
-    // Coupons move the subtotal across the free-shipping minimum. Removing the last coupon
-    // (REPLACE with no codes) hits a sandbox quirk; see the README.
-    applyCoupon: (tc, state) => {
-      const code = tc.draw(gs.sampledFrom(Object.keys(COUPONS)), 'coupon');
-      return run(state, () => state.page.applyCouponsToCart([code], 'REPLACE'));
+    // Coupons move the subtotal across the free-shipping minimum, both ways.
+    applyCoupons: (tc, state) => {
+      const type = tc.draw(gs.sampledFrom(['APPEND', 'REPLACE']), 'type');
+      const codes = tc.draw(gs.arrays(gs.sampledFrom(COUPON_CODES), {
+        minSize: type === 'REPLACE' && !clearCoupons ? 1 : 0, maxSize: 2,
+      }), 'codes');
+      return run(state, `applyCouponsToCart(${JSON.stringify(codes)}, ${type})`, () => state.page.applyCouponsToCart(codes, type));
     },
-    // An address saved with a max-items error is a known gap; see the README.
+    // Without bill to shipping, checkout saves the shipping address alone.
+    toggleBillToShipping: (tc, state) => {
+      state.page.setBillToShipping(tc.draw(gs.booleans(), 'billToShipping'));
+    },
+    // An address saved with a max-items error is a known gap with its own test below.
     setShippingAddress: (tc, state) => {
       if (shippingFailsOverLimit(lines(state))) return undefined;
       const address = tc.draw(shippingAddress, 'address');
-      return run(state, () => state.page.setShippingAddress(address));
+      return run(state, `setShippingAddress(${address.countryCode})`, () => state.page.setShippingAddress(address));
     },
     // The shopper picks one of the methods checkout shows. With `anyMethod`, any configured
     // method may be sent, as from a stale page; Commerce rejects one it doesn't offer.
@@ -124,7 +160,7 @@ function machine({ anyMethod = false } = {}) {
       const methods = anyMethod ? Object.keys(SHIPPING) : shown;
       if (!methods.length) return undefined;
       const carrier = tc.draw(gs.sampledFrom(methods), 'method');
-      return run(state, () => state.page.setShippingMethods([
+      return run(state, `setShippingMethods(${carrier})`, () => state.page.setShippingMethods([
         { carrierCode: carrier, methodCode: carrier },
       ]));
     },
@@ -149,14 +185,17 @@ const sandboxPage = async () => {
 // Random reordering rarely produces the one order that exposes the stale-refresh gap below,
 // and a later cart refresh hides cart-side reordering on this page, so this property runs
 // requests in order; the gap has its own deterministic test.
-async function runPageProperty(newPage, testSettings, { mutate, anyMethod } = {}) {
+async function runPageProperty(newPage, testSettings, {
+  mutate, anyMethod, clearCoupons,
+} = {}) {
   await hegel.testAsync(async (tc) => {
     const state = { ...await newPage(), pending: [] };
     state.page = await loadCartAndCheckout(state.transport, { mutate });
     await settle(state);
     // Methods are only offered to a cart with items and a shipping address, so each case
     // starts with both.
-    const page = machine({ anyMethod });
+    const page = machine({ anyMethod, clearCoupons });
+    page.rules.toggleBillToShipping(tc, state);
     await page.rules.add(tc, state);
     await page.rules.setShippingAddress(tc, state);
     await hegel.stateful.runAsync(tc, page, state, { stepCount: 8 });
@@ -181,18 +220,18 @@ async function runFreeShippingDrop(newPage, testSettings) {
       return { sku, quantity };
     }).filter(({ quantity }) => quantity > 0);
     tc.assume(cartItems.length > 0);
-    await run(state, () => state.page.addProductsToCart(cartItems));
+    await run(state, 'fill the cart', () => state.page.addProductsToCart(cartItems));
     await rules.setShippingAddress(tc, state);
-    const select = (carrier) => run(state, () => state.page.setShippingMethods([
+    const select = (carrier) => run(state, `setShippingMethods(${carrier})`, () => state.page.setShippingMethods([
       { carrierCode: carrier, methodCode: carrier },
     ]));
     await select('freeshipping');
     const change = tc.draw(gs.sampledFrom(['coupon', 'update', 'empty', 'address', 'flatrate']), 'change');
-    if (change === 'coupon') await rules.applyCoupon(tc, state);
+    if (change === 'coupon') await rules.applyCoupons(tc, state);
     if (change === 'update') await rules.updateLine(tc, state);
     if (change === 'empty') {
       const lines = state.page.publishedCart().items.map(({ uid }) => ({ uid, quantity: 0 }));
-      await run(state, () => state.page.updateProductsFromCart(lines));
+      await run(state, 'empty the cart', () => state.page.updateProductsFromCart(lines));
     }
     if (change === 'address') await rules.setShippingAddress(tc, state);
     if (change === 'flatrate') await select('flatrate');
@@ -208,7 +247,7 @@ test(property, async () => {
 });
 
 test(`sandbox: ${property}`, { skip }, async () => {
-  await runPageProperty(sandboxPage, sandboxSettings);
+  await runPageProperty(sandboxPage, sandboxSettings, { clearCoupons: false });
 });
 
 const drop = 'checkout shows free shipping dropped as Commerce drops it';
@@ -230,7 +269,7 @@ test(`known gap (rejected method): ${rejectedMethod}`, async () => {
 
 test(`sandbox: ${rejectedMethod}`, { skip, todo: 'known drop-in gap: a rejected method selection is not reconciled' }, async () => {
   await runPageProperty(sandboxPage, { ...sandboxSettings, phases: unshrunk.phases }, {
-    anyMethod: true,
+    anyMethod: true, clearCoupons: false,
   });
 });
 
@@ -238,10 +277,35 @@ test('the page property detects checkout keeping its rates after a cart change',
   const ignoreCartUpdates = (url, text) => (url.pathname.endsWith('/storefront-checkout/api.js')
     ? text.replace('["cart/updated",Te]', '["cart/updated",()=>{}]')
     : text);
-  await assert.rejects(
-    runPageProperty(modelPage, unshrunk, { mutate: ignoreCartUpdates }),
-    assert.AssertionError,
+  await detects(
+    () => runPageProperty(modelPage, unshrunk, { mutate: ignoreCartUpdates }),
+    STALE_METHOD,
   );
+});
+
+// Commerce checks the cart limit after saving a shipping address. On a cart over the limit
+// with an ADB150 or ADB156 line at 3 units, it rejects the address but keeps it, and checkout
+// publishes nothing. One add of 3 × ADB150 and 3 × ADB174 is accepted, since each new line is
+// checked on its own.
+async function runOverLimitAddress(newPage) {
+  const state = { ...await newPage(), pending: [] };
+  state.page = await loadCartAndCheckout(state.transport);
+  await settle(state);
+  await run(state, 'fill the cart past the limit', () => state.page.addProductsToCart([
+    { sku: 'ADB150', quantity: 3 }, { sku: 'ADB174', quantity: 3 },
+  ]));
+  await run(state, 'setShippingAddress(Austin)', () => state.page.setShippingAddress(ADDRESSES.Austin));
+  assert.equal(shippingFromCommerce(await state.commerceCart())?.city, 'Austin', 'Commerce saves the address');
+  await settledCheck(state);
+}
+const overLimitAddress = 'checkout shows an address Commerce saved with a max-items error';
+test(`known gap (address saved over the limit): ${overLimitAddress}`, () => knownGap(
+  () => runOverLimitAddress(modelPage),
+  STALE_METHOD,
+));
+
+test(`sandbox: ${overLimitAddress}`, { skip, todo: 'known drop-in gap: an address saved with an error is not published' }, async () => {
+  await runOverLimitAddress(sandboxPage);
 });
 
 test('sandbox: a stale checkout refresh does not hide a newer shipping address', { skip, todo: 'known drop-in gap: checkout refreshes are not ordered with updates' }, async () => {

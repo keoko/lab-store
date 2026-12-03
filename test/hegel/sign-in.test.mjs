@@ -6,7 +6,7 @@ import {
   SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
-import { knownGap } from './known-gap.mjs';
+import { detects, knownGap } from './known-gap.mjs';
 import { track } from './calls.mjs';
 
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
@@ -89,9 +89,9 @@ test('the sign-in property detects a sign-in that skips the merge', async () => 
   const skipMerge = (url, text) => (url.pathname.endsWith('/storefront-cart/api.js')
     ? text.replace('!e||t.id===e?t:', '!0?t:')
     : text);
-  await assert.rejects(
-    runSignInProperty({ concurrent: false, mutate: skipMerge }),
-    assert.AssertionError,
+  await detects(
+    () => runSignInProperty({ concurrent: false, mutate: skipMerge }),
+    /^guest items reach the customer cart$/,
   );
 });
 

@@ -25,6 +25,8 @@ export async function createGuestCart() {
 }
 
 // The cart as Commerce stores it, read independently of any drop-in.
+const METHOD = `carrier_code carrier_title method_code method_title amount { value }
+  price_excl_tax { value } price_incl_tax { value }`;
 export async function storedCart(cartId) {
   const { data, errors } = await gql(`query ($cartId: String!) { cart(cart_id: $cartId) {
     total_quantity
@@ -35,8 +37,8 @@ export async function storedCart(cartId) {
     prices { subtotal_excluding_tax { value } grand_total { value } }
     shipping_addresses {
       firstname street city country { code }
-      available_shipping_methods { carrier_code amount { value } }
-      selected_shipping_method { carrier_code amount { value } }
+      available_shipping_methods { ${METHOD} }
+      selected_shipping_method { ${METHOD} }
     }
     billing_address { firstname street city country { code } }
   } }`, { cartId });

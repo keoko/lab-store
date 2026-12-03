@@ -25,6 +25,8 @@ export async function loadCartAndCheckout(transport, { mutate } = {}) {
     applyCouponsToCart: cart.applyCouponsToCart,
     setShippingAddress: (address) => checkout.setShippingAddress({ address }),
     setShippingMethods: checkout.setShippingMethods,
+    // The checkout form's "bill to shipping address" checkbox (on by default).
+    setBillToShipping: (value) => checkout.n({ isBillToShipping: value }),
     publishedCart: () => events.lastPayload('cart/data') ?? null,
     // The cart the checkout page renders: addresses and shipping rates.
     checkoutCart: () => checkout.a() ?? null,
