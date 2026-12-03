@@ -8,7 +8,7 @@ import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
   CONFIGURABLE, COUPONS, SHIPPING, SKUS, cartFromModel, createCartBackend, pricesFromModel,
-  salableOptions, shippingFailsOverLimit,
+  salableOptions,
 } from './cart-harness.mjs';
 import { acceptedAddressIn, acceptedAddressInput, savesWithError } from './checkout-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
@@ -28,7 +28,9 @@ const sandboxSettings = { ...settings, testCases: Number(process.env.HEGEL_TEST_
 const { Phase } = hegel;
 const unshrunk = { ...settings, phases: [Phase.Explicit, Phase.Reuse, Phase.Generate] };
 
-const MAX_QUANTITY = 3;
+// Quantities stay below stock and the line maximum; adds past it are partial adds (a known
+// gap, see cart.test.mjs).
+const MAX_DRAWN = 3;
 const ADDRESSES = {
   Austin: {
     firstName: 'Ada', lastName: 'Lovelace', street: ['1 Main St'], city: 'Austin', region: 'TX', postcode: '78701', countryCode: 'US', telephone: '5550100',
@@ -110,28 +112,21 @@ const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
 function machine({ anyMethod = false, clearCoupons = true } = {}) {
   const lines = (state) => state.page.publishedCart()?.items ?? [];
   const rules = {
-    // One add may take the cart past the limit (each new line is checked on its own); a line
-    // over it rejects the whole add.
     add: (tc, state) => {
       const items = tc.draw(gs.arrays(gs.composite((inner) => {
         const sku = inner.draw(gs.sampledFrom([...SKUS, CONFIGURABLE.sku]), 'sku');
         return {
           sku,
-          quantity: inner.draw(gs.integers({ minValue: 1, maxValue: MAX_QUANTITY }), 'quantity'),
+          quantity: inner.draw(gs.integers({ minValue: 1, maxValue: MAX_DRAWN }), 'quantity'),
           ...(sku === CONFIGURABLE.sku && { optionsUIDs: inner.draw(salableOptions, 'options') }),
         };
       }), { minSize: 1, maxSize: 2 }), 'items');
       return run(state, `addProductsToCart(${JSON.stringify(items)})`, () => state.page.addProductsToCart(items));
     },
-    // An update over the cart's 3-unit limit publishes the unsaved quantity (a known gap, see
-    // cart.test.mjs), so only removals and quantities within the limit are drawn.
     updateLine: (tc, state) => {
       if (lines(state).length === 0) return undefined;
       const line = tc.draw(gs.sampledFrom(lines(state)), 'line');
-      const others = cartFromModel(state.page.publishedCart()).totalQuantity - line.quantity;
-      const quantity = tc.draw(gs.integers({
-        minValue: 0, maxValue: Math.max(0, MAX_QUANTITY - others),
-      }), 'quantity');
+      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: MAX_DRAWN }), 'quantity');
       return run(state, `updateProductsFromCart(${line.sku}→${quantity})`, () => state.page.updateProductsFromCart([{ uid: line.uid, quantity }]));
     },
     // Coupons move the subtotal across the free-shipping minimum, both ways.
@@ -146,9 +141,7 @@ function machine({ anyMethod = false, clearCoupons = true } = {}) {
     toggleBillToShipping: (tc, state) => {
       state.page.setBillToShipping(tc.draw(gs.booleans(), 'billToShipping'));
     },
-    // An address saved with a max-items error is a known gap with its own test below.
     setShippingAddress: (tc, state) => {
-      if (shippingFailsOverLimit(lines(state))) return undefined;
       const address = tc.draw(shippingAddress, 'address');
       return run(state, `setShippingAddress(${address.countryCode})`, () => state.page.setShippingAddress(address));
     },
@@ -213,10 +206,8 @@ async function runFreeShippingDrop(newPage, testSettings) {
     state.page = await loadCartAndCheckout(state.transport);
     await settle(state);
     const { rules } = machine();
-    let room = MAX_QUANTITY;
     const cartItems = SKUS.map((sku) => {
-      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: room }), sku);
-      room -= quantity;
+      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: MAX_DRAWN }), sku);
       return { sku, quantity };
     }).filter(({ quantity }) => quantity > 0);
     tc.assume(cartItems.length > 0);
@@ -285,31 +276,6 @@ test('the page property detects checkout keeping its rates after a cart change',
     () => runPageProperty(modelPage, unshrunk, { mutate: ignoreCartUpdates }),
     STALE_METHOD,
   );
-});
-
-// Commerce checks the cart limit after saving a shipping address. On a cart over the limit
-// with an ADB150 or ADB156 line at 3 units, it rejects the address but keeps it, and checkout
-// publishes nothing. One add of 3 × ADB150 and 3 × ADB174 is accepted, since each new line is
-// checked on its own.
-async function runOverLimitAddress(newPage) {
-  const state = { ...await newPage(), pending: [] };
-  state.page = await loadCartAndCheckout(state.transport);
-  await settle(state);
-  await run(state, 'fill the cart past the limit', () => state.page.addProductsToCart([
-    { sku: 'ADB150', quantity: 3 }, { sku: 'ADB174', quantity: 3 },
-  ]));
-  await run(state, 'setShippingAddress(Austin)', () => state.page.setShippingAddress(ADDRESSES.Austin));
-  assert.equal(shippingFromCommerce(await state.commerceCart())?.city, 'Austin', 'Commerce saves the address');
-  await settledCheck(state);
-}
-const overLimitAddress = 'checkout shows an address Commerce saved with a max-items error';
-test(`known gap (address saved over the limit): ${overLimitAddress}`, () => knownGap(
-  () => runOverLimitAddress(modelPage),
-  STALE_METHOD,
-));
-
-test(`sandbox: ${overLimitAddress}`, { skip, todo: 'known drop-in gap: an address saved with an error is not published' }, async () => {
-  await runOverLimitAddress(sandboxPage);
 });
 
 test('sandbox: a stale checkout refresh does not hide a newer shipping address', { skip, todo: 'known drop-in gap: checkout refreshes are not ordered with updates' }, async () => {

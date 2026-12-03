@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, SKUS, cartFromModel, loadCart, salableOptions, selectedOptions,
+  CONFIGURABLE, MAX_LINE_QUANTITY, SKUS, cartFromModel, loadCart, salableOptions,
+  selectedOptions,
 } from './cart-harness.mjs';
 import { track } from './calls.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
@@ -149,14 +150,29 @@ async function runSandboxProperty({
   }, settings);
 }
 
-// Adds may exceed the cart limit, which Commerce rejects as a whole; updates only remove
-// lines or set them to one, which Commerce always accepts.
-test('sandbox: cart and prices match Commerce after adds, option changes, removals and rejected adds', { skip }, async () => {
+// Quantities stay below stock and the line maximum, so Commerce accepts every add and update.
+test('sandbox: cart and prices match Commerce after adds, option changes and removals', { skip }, async () => {
   await runSandboxProperty({});
 });
 
-test('sandbox: cart matches Commerce after partial adds and rejected updates', { skip, todo: 'known drop-in gaps: partial add, unsaved update' }, async () => {
-  await runSandboxProperty({ skus: [...SKUS, 'NOT-A-SKU'], updateQuantities: [0, 1, 3] });
+test('sandbox: cart matches Commerce after partial adds', { skip, todo: 'known drop-in gap: partial add' }, async () => {
+  await runSandboxProperty({ skus: [...SKUS, 'NOT-A-SKU'], addQuantities: [1, MAX_LINE_QUANTITY + 1] });
+});
+
+test('sandbox: an update with a line past the maximum keeps the cart in sync', { skip, todo: 'known drop-in gap: unsaved update' }, async () => {
+  const transport = sandboxFetch();
+  transport.cartId = await createGuestCart();
+  const cart = await loadCart({ fetch: transport.fetch, cartId: transport.cartId });
+  await cart.addProductsToCart([{ sku: 'ADB150', quantity: 1 }, { sku: 'ADB174', quantity: 1 }]);
+  await deliverEvents();
+  const [first, second] = cart.persistedCart().items;
+  await assert.rejects(cart.updateProductsFromCart([
+    { uid: first.uid, quantity: 2 }, { uid: second.uid, quantity: MAX_LINE_QUANTITY + 1 },
+  ]));
+  await deliverEvents();
+  const stored = cartFromSandbox(await storedCart(transport.cartId));
+  assert.deepEqual(stored.lines, { ADB150: 1, ADB174: 1 }, 'Commerce keeps the saved quantities');
+  assert.deepEqual(cartFromModel(cart.publishedCart()), stored, 'the cart shows the saved quantities');
 });
 
 test('sandbox: cart matches Commerce when responses arrive out of order', { skip, todo: 'known drop-in gap: no request ordering' }, async () => {

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, SKUS, createCartBackend, selectedOptions,
+  CONFIGURABLE, SKUS, createCartBackend, lineQuantities, selectedOptions,
 } from './cart-harness.mjs';
 import {
   createGuestCart, gql, lineSku, sandboxEnabled, storedCart,
@@ -101,7 +101,7 @@ const rules = {
       const sku = inner.draw(gs.oneOf(gs.sampledFrom([...SKUS, 'NOT-A-SKU']), gs.just(CONFIGURABLE.sku)), 'sku');
       return {
         sku,
-        quantity: inner.draw(gs.integers({ minValue: 1, maxValue: 3 }), 'quantity'),
+        quantity: inner.draw(lineQuantities(), 'quantity'),
         ...(sku === CONFIGURABLE.sku && { selected_options: inner.draw(selectedOptions, 'options') }),
       };
     }), { minSize: 1, maxSize: 2 }), 'cartItems');
@@ -122,7 +122,7 @@ const rules = {
         gs.sampledFrom([...SKUS, 'NOT-IN-CART']),
         gs.sampledFrom(CONFIGURABLE.variants.map(({ sku }) => sku)),
       ), 'line'),
-      quantity: inner.draw(gs.integers({ minValue: 0, maxValue: 4 }), 'quantity'),
+      quantity: inner.draw(lineQuantities(0), 'quantity'),
     })), { minSize: 1, maxSize: 2 }), 'updates');
     // A line missing from the cart gets a uid Commerce doesn't know.
     await state.compare('UPDATE', (side) => ({
@@ -161,10 +161,8 @@ test('sandbox: the in-memory cart backend behaves like Commerce', { skip }, asyn
 test('sandbox: coupon discounts match Commerce', { skip }, async () => {
   await hegel.testAsync(async (tc) => {
     const state = await newComparison();
-    let room = 3;
     const cartItems = ['ADB156', 'ADB216', 'ADB150'].map((sku) => {
-      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: room }), sku);
-      room -= quantity;
+      const quantity = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }), sku);
       return { sku, quantity };
     }).filter(({ quantity }) => quantity > 0);
     tc.assume(cartItems.length > 0);

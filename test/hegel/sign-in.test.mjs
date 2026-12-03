@@ -67,7 +67,7 @@ async function runSignInProperty({ concurrent, mutate }) {
     const customerLines = tc.draw(gs.arrays(gs.composite((inner) => ({
       sku: inner.draw(gs.sampledFrom(SKUS), 'sku'), quantity: 1,
     })), { maxSize: 1 }), 'customerCart');
-    const backend = createCartBackend({ maxQuantity: 1000, customerLines });
+    const backend = createCartBackend({ customerLines });
     const cart = await loadCart({ fetch: backend.fetch, mutate });
     const state = { backend, cart, calls: [] };
     const rules = concurrent ? machine.rules : Object.fromEntries(Object.entries(machine.rules)
@@ -104,7 +104,7 @@ test('known gap (sign-in race): signing in while cart changes are in flight keep
 });
 
 test('known gap (sign-in race): adding a product right after signing in keeps the guest items', () => knownGap(async () => {
-  const backend = createCartBackend({ maxQuantity: 1000, customerLines: [{ sku: 'ADB150', quantity: 1 }] });
+  const backend = createCartBackend({ customerLines: [{ sku: 'ADB150', quantity: 1 }] });
   const cart = await loadCart({ fetch: backend.fetch });
   await cart.addProductsToCart([{ sku: 'ADB174', quantity: 1 }]);
   backend.signedIn = true;

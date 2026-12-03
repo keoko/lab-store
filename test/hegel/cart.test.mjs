@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 import {
-  CONFIGURABLE, COUPONS, SKUS, cartFromBackend, cartFromModel, createCartBackend, loadCart,
+  CONFIGURABLE, COUPONS, MAX_LINE_QUANTITY, SKUS, cartFromBackend, cartFromModel,
+  createCartBackend, loadCart,
   pricesFromBackend, pricesFromModel, salableOptions, selectedOptions,
 } from './cart-harness.mjs';
 import { deliverEvents } from './dropin-realm.mjs';
@@ -12,7 +13,7 @@ import { track } from './calls.mjs';
 
 const PUBLISHED = /^the published cart matches the backend cart$/;
 const settings = { testCases: Number(process.env.HEGEL_TEST_CASES || 100) };
-const ACCEPTING_LIMIT = 1000;
+const OVER = MAX_LINE_QUANTITY + 1;
 
 async function settle(state) {
   while (state.backend.held.length > 0) state.backend.deliver(0);
@@ -51,19 +52,16 @@ const updatableLines = ({ backend, cart }) => {
 const COUPON_CODES = [...Object.keys(COUPONS), '10-off', 'NOT-A-COUPON'];
 
 function cartMachine({
-  skus, quantities, faults, removalFaults, couponCodes, reorder, settleEachCall, maxQuantity,
-  updatesOverLimit, addOptions = salableOptions,
+  skus, quantities, faults, removalFaults, couponCodes, reorder, settleEachCall,
+  addsOverMaximum, updatesOverMaximum, addOptions = salableOptions,
 }) {
-  const positive = quantities.filter((quantity) => quantity > 0);
-  // Commerce rejects an update that leaves the cart over the limit, and the drop-in then
-  // publishes the unsaved cart (a known gap). Unless `updatesOverLimit`, only removals and
-  // quantities within the limit are drawn.
-  const withinLimit = (state, line, choices) => {
-    if (updatesOverLimit) return choices;
-    const others = state.backend.lines.reduce((sum, { quantity }) => sum + quantity, 0)
-      - line.quantity;
-    return choices.filter((quantity) => quantity === 0 || others + quantity <= maxQuantity);
-  };
+  // An add item past the line maximum is skipped while the rest of the add is saved (the
+  // partial-add gap). Unless `addsOverMaximum` and `updatesOverMaximum`, quantities stay
+  // within it.
+  const within = (over) => quantities
+    .filter((quantity) => over || quantity <= MAX_LINE_QUANTITY);
+  const positive = within(addsOverMaximum).filter((quantity) => quantity > 0);
+  const updates = within(updatesOverMaximum);
   // `requestFaults` holds one fault per request the call may send.
   const run = async (tc, state, label, call, requestFaults = [faults]) => {
     requestFaults.forEach((choices) => state.backend.faults.push(tc.draw(gs.sampledFrom(choices), 'fault')));
@@ -99,9 +97,15 @@ function cartMachine({
       const lines = [...updatableLines(state), ...removed];
       if (lines.length === 0) return undefined;
       const line = tc.draw(gs.sampledFrom(lines), 'line');
-      const { uid } = line;
-      const quantity = tc.draw(gs.sampledFrom(withinLimit(state, line, quantities)), 'quantity');
-      const done = run(tc, state, `updateProductsFromCart(${uid}→${quantity})`, () => state.cart.updateProductsFromCart([{ uid, quantity }]));
+      // One update can change a second current line; Commerce applies them in order.
+      const others = line.removed ? []
+        : updatableLines(state).filter(({ uid }) => uid !== line.uid);
+      const second = others.length > 0 && tc.draw(gs.booleans(), 'second line')
+        ? [tc.draw(gs.sampledFrom(others), 'second')] : [];
+      const items = [line, ...second]
+        .map(({ uid }) => ({ uid, quantity: tc.draw(gs.sampledFrom(updates), 'quantity') }));
+      const label = items.map(({ uid, quantity }) => `${uid}→${quantity}`).join(', ');
+      const done = run(tc, state, `updateProductsFromCart(${label})`, () => state.cart.updateProductsFromCart(items));
       if (line.removed) state.calls.at(-1).removedLine = true;
       return done;
     },
@@ -112,9 +116,7 @@ function cartMachine({
       if (lines.length === 0) return undefined;
       const line = tc.draw(gs.sampledFrom(lines), 'line');
       const { uid } = line;
-      const allowed = withinLimit(state, line, positive);
-      if (allowed.length === 0) return undefined;
-      const quantity = tc.draw(gs.sampledFrom(allowed), 'quantity');
+      const quantity = tc.draw(gs.sampledFrom(updates.filter((value) => value > 0)), 'quantity');
       const optionsUIDs = tc.draw(selectedOptions, 'options');
       return run(tc, state, `updateProductsFromCart(${uid}→${quantity}, ${optionsUIDs})`, () => state.cart.updateProductsFromCart([{ uid, quantity, optionsUIDs }]), [faults, removalFaults]);
     },
@@ -140,14 +142,14 @@ function cartMachine({
 }
 
 async function runCartProperty({
-  maxQuantity = ACCEPTING_LIMIT, skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
+  skus = SKUS, quantities = [0, 1, 2], faults = ['none'],
   removalFaults = ['none'], couponCodes = [], reorder = false, settleEachCall = !reorder, mutate,
-  updatesOverLimit = false, addOptions, testCases = settings.testCases,
+  addsOverMaximum = false, updatesOverMaximum = false, addOptions, testCases = settings.testCases,
 }) {
   // Requests of concurrent calls can't be told apart, and an option change sends two.
   assert.ok(settleEachCall || !skus.includes(CONFIGURABLE.sku), 'option changes settle one at a time');
   await hegel.testAsync(async (tc) => {
-    const backend = createCartBackend({ maxQuantity, holdResponses: reorder });
+    const backend = createCartBackend({ holdResponses: reorder });
     const cart = await loadCart({ fetch: backend.fetch, mutate });
     const state = {
       backend, cart, calls: [], pending: [], seenLines: new Map(),
@@ -160,8 +162,8 @@ async function runCartProperty({
       couponCodes,
       reorder,
       settleEachCall,
-      maxQuantity,
-      updatesOverLimit,
+      addsOverMaximum,
+      updatesOverMaximum,
       addOptions,
     }), state, { stepCount: 15 });
     await settle(state);
@@ -169,12 +171,11 @@ async function runCartProperty({
   }, { ...settings, testCases });
 }
 
-// Uses only behavior checked against the sandbox, including its 3-unit limit: adds and
-// coupons over it are rejected and save nothing. The removal of an option change doesn't fail
-// here (see the option-change gap below).
+// Uses only behavior checked against the sandbox. An add of a single item past the line
+// maximum fails and saves nothing; mixed with valid items it is a partial add (gap below).
+// The removal of an option change doesn't fail here (see the option-change gap below).
 test('cart publishes the backend cart after adds, updates, option changes, coupons, removals and network failures', async () => {
   await runCartProperty({
-    maxQuantity: 3,
     skus: [...SKUS, CONFIGURABLE.sku],
     quantities: [0, 1, 2, 3],
     couponCodes: COUPON_CODES,
@@ -195,6 +196,13 @@ test('known gap (partial add): cart publishes the backend cart after adds with u
   await knownGap(() => runCartProperty({ skus: [...SKUS, 'NOT-A-SKU'], testCases: 1000 }), PUBLISHED);
 });
 
+// Commerce also skips an item that would take its line past the maximum.
+test('known gap (partial add): cart publishes the backend cart after adds past the line maximum', async () => {
+  await knownGap(() => runCartProperty({
+    quantities: [0, 1, OVER], addsOverMaximum: true, testCases: 1000,
+  }), PUBLISHED);
+});
+
 // Commerce also rejects a configurable item whose options pick no in-stock variant.
 test('known gap (partial add): cart publishes the backend cart after adds with unsalable options', async () => {
   await knownGap(() => runCartProperty({
@@ -202,11 +210,11 @@ test('known gap (partial add): cart publishes the backend cart after adds with u
   }), PUBLISHED);
 });
 
-// Confirmed against the sandbox: Commerce rolls back an update over the cart limit while
-// echoing the requested quantities, and the drop-in publishes the unsaved cart.
-test('known gap (unsaved update): cart publishes the backend cart after updates over the limit', async () => {
+// Commerce rejects an update with a line past the maximum and saves nothing, but its response
+// shows the lines before that one as requested, and the drop-in publishes that cart.
+test('known gap (unsaved update): cart publishes the backend cart after updates past the line maximum', async () => {
   await knownGap(() => runCartProperty({
-    maxQuantity: 3, quantities: [0, 1, 3], updatesOverLimit: true, testCases: 1000,
+    quantities: [0, 1, OVER], updatesOverMaximum: true, testCases: 1000,
   }), PUBLISHED);
 });
 
@@ -233,15 +241,16 @@ test('known gap (partial add): an add with an unknown SKU keeps the cart in sync
   assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromBackend(backend), 'the cart shows the saved item');
 }, /^the cart shows the saved item$/));
 
-test('known gap (unsaved update): a quantity over the cart limit keeps the cart in sync', () => knownGap(async () => {
-  const backend = createCartBackend({ maxQuantity: 3 });
+test('known gap (unsaved update): an update with a line past the maximum keeps the cart in sync', () => knownGap(async () => {
+  const backend = createCartBackend();
   const cart = await loadCart({ fetch: backend.fetch });
-  await cart.addProductsToCart([{ sku: 'ADB150', quantity: 1 }]);
+  await cart.addProductsToCart([{ sku: 'ADB150', quantity: 1 }, { sku: 'ADB174', quantity: 1 }]);
   await deliverEvents();
-  const [{ uid }] = cart.persistedCart().items;
-  await assert.rejects(cart.updateProductsFromCart([{ uid, quantity: 5 }]), /maximum amount of items/);
+  const [first, second] = cart.persistedCart().items;
+  const update = [{ uid: first.uid, quantity: 2 }, { uid: second.uid, quantity: OVER }];
+  await assert.rejects(cart.updateProductsFromCart(update), /maximum qty allowed/);
   await deliverEvents();
-  assert.deepEqual(cartFromBackend(backend).lines, { ADB150: 1 }, 'Commerce keeps the saved quantity');
+  assert.deepEqual(cartFromBackend(backend).lines, { ADB150: 1, ADB174: 1 }, 'Commerce keeps the saved quantities');
   assert.deepEqual(cartFromModel(cart.persistedCart()), cartFromBackend(backend), 'the next update starts from the saved quantity');
   assert.deepEqual(cartFromModel(cart.publishedCart()), cartFromBackend(backend), 'the cart shows the saved quantity');
 }, /^the next update starts from the saved quantity$/));
@@ -257,7 +266,7 @@ test('known gap (option change not atomic): cart publishes the backend cart when
 
 test('known gap (option change not atomic): an option change whose removal fails keeps the cart in sync', () => knownGap(async () => {
   const [red, blue] = CONFIGURABLE.variants;
-  const backend = createCartBackend({ maxQuantity: ACCEPTING_LIMIT });
+  const backend = createCartBackend();
   const cart = await loadCart({ fetch: backend.fetch });
   await cart.addProductsToCart([
     { sku: CONFIGURABLE.sku, quantity: 1, optionsUIDs: red.selections },

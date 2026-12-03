@@ -140,23 +140,24 @@ export async function loadCart({ fetch, mutate, cartId = 'cart-1' }) {
 
 const money = (value) => ({ currency: 'USD', value });
 const total = (lines) => lines.reduce((sum, { quantity }) => sum + quantity, 0);
-// Saving shipping on a cart over the limit (one add of several lines can get there) fails
-// when an ADB150 or ADB156 line alone reaches the limit. Other products don't; Admin shows no
-// product setting that explains it, so this follows observed sandbox behavior.
-export const shippingFailsOverLimit = (lines, maxQuantity = 3) => total(lines) > maxQuantity
-  && lines.some(({ sku, quantity }) => ['ADB150', 'ADB156'].includes(sku)
-    && quantity >= maxQuantity);
+// Commerce's default "Maximum Qty Allowed in Shopping Cart": the most units one line may hold.
+// Stock is lower (the sandbox has hundreds of each product) and changes as orders are placed,
+// so the model leaves it out and tests draw quantities below it or above this maximum.
+export const MAX_LINE_QUANTITY = 10000;
+// Quantities a line can take: a few units, or more than the maximum (rejected before stock).
+export const lineQuantities = (minValue = 1) => gs.oneOf(
+  gs.integers({ minValue, maxValue: 4 }),
+  gs.integers({ minValue: MAX_LINE_QUANTITY + 1, maxValue: 2 * MAX_LINE_QUANTITY }),
+);
 
 // An in-memory Commerce that follows sandbox behavior, checked by cart-model.test.mjs:
-// - a line may not make the cart exceed `maxQuantity`: the cart's total before the request,
-//   minus the line's old quantity, plus its new quantity. The check uses the stored cart, so
-//   one add may take a cart past the limit, after which lines can only be removed;
-// - addProductsToCart saves each known SKU and reports unknown ones in `user_errors`, but
-//   fails as a whole, with a top-level error, if a line breaks the limit;
+// - a line may hold at most `maxLineQuantity` units; the cart's total is not limited;
+// - addProductsToCart applies items in order and saves each one it can. An unknown SKU, or an
+//   item that would take its line past the maximum, is reported in `user_errors` and skipped;
 // - updateCartItems applies items in order. Removing an unknown or already removed line is
 //   ignored, and later items for a removed line are skipped; changing a line that was never
-//   in the cart stops with an error. It saves nothing if any item fails
-//   or breaks the limit, yet its response cart shows the requested quantities;
+//   in the cart, or past the maximum, stops with an error. It saves nothing if any item
+//   fails, yet its response cart shows the items before the failing one as requested;
 // - a guest cart (`cart-1`) and a customer cart (`customer-cart`) that only the signed-in
 //   customer may use; mergeCarts moves guest lines into the customer cart and deactivates
 //   the guest cart, as Commerce's GetCartForUser and mergeCarts do;
@@ -169,7 +170,7 @@ const CHANGES = new Set(['ADD_PRODUCTS_TO_CART_MUTATION', 'UPDATE_PRODUCTS_FROM_
   'setShippingAddressOnCartAndUseAsBilling', 'setShippingMethodsOnCart']);
 
 export function createCartBackend({
-  maxQuantity = 3, holdResponses = false, customerLines = [],
+  maxLineQuantity = MAX_LINE_QUANTITY, holdResponses = false, customerLines = [],
 } = {}) {
   let nextUid = 1;
   // Commerce uids are base64 item IDs.
@@ -318,8 +319,7 @@ export function createCartBackend({
     return { cart };
   };
 
-  const tooMany = { code: 'UNDEFINED', message: 'You have reached the maximum amount of items.' };
-  const lineAtLimitOverLimit = ({ lines }) => shippingFailsOverLimit(lines, maxQuantity);
+  const overMaximum = 'The requested qty exceeds the maximum qty allowed in shopping cart';
 
   const resolvers = {
     STORE_CONFIG_QUERY: () => ({ data: { storeConfig: fixture.storeConfig } }),
@@ -367,26 +367,12 @@ export function createCartBackend({
     ADD_PRODUCTS_TO_CART_MUTATION: ({ cartId, cartItems }) => {
       const { cart, error } = cartForUser(cartId, 'addProductsToCart');
       if (error) return error;
-      const before = total(cart.lines);
       // The line each item lands on: its own SKU, or the variant its options select.
       const lineSku = (item) => {
         if (item.sku !== CONFIGURABLE.sku) return fixture.items[item.sku] ? item.sku : undefined;
         const variant = variantOf(item);
         return variant?.inStock ? variant.sku : undefined;
       };
-      const requested = {};
-      cartItems.forEach((item) => {
-        const sku = lineSku(item);
-        if (sku) requested[sku] = (requested[sku] ?? 0) + item.quantity;
-      });
-      // Each new line is checked against the cart stored before the request, but growing a
-      // stored line checks the cart's resulting total.
-      const growsStoredLine = cart.lines.some(({ sku }) => requested[sku]);
-      const added = Object.values(requested).reduce((sum, quantity) => sum + quantity, 0);
-      if (Object.values(requested).some((quantity) => before + quantity > maxQuantity)
-        || (growsStoredLine && before + added > maxQuantity)) {
-        return failure('addProductsToCart', tooMany.message, 'graphql-input');
-      }
       const userErrors = [];
       cartItems.forEach((item) => {
         const sku = lineSku(item);
@@ -401,6 +387,10 @@ export function createCartBackend({
           return;
         }
         const line = cart.lines.find((candidate) => candidate.sku === sku);
+        if ((line?.quantity ?? 0) + item.quantity > maxLineQuantity) {
+          userErrors.push({ code: 'UNDEFINED', message: overMaximum });
+          return;
+        }
         if (line) line.quantity += item.quantity;
         else {
           const variant = variantOf(item);
@@ -439,13 +429,7 @@ export function createCartBackend({
         return failure(field, `The following coupon codes could not be applied: ${list}.`, 'graphql-no-such-entity');
       }
       const codes = (type === 'REPLACE' ? couponCodes : added).map(couponCode);
-      const coupons = [...new Set([...(type === 'REPLACE' ? [] : cart.coupons), ...codes])];
-      // A cart over the quantity limit (one add of several lines can get there) takes no new
-      // coupon; keeping the applied one works.
-      if (coupons.some((code) => !applied.has(code)) && total(cart.lines) > maxQuantity) {
-        return failure(field, tooMany.message, 'graphql-no-such-entity');
-      }
-      cart.coupons = coupons;
+      cart.coupons = [...new Set([...(type === 'REPLACE' ? [] : cart.coupons), ...codes])];
       settleShipping(cart);
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
@@ -455,7 +439,6 @@ export function createCartBackend({
       const requested = structuredClone(cart.lines);
       const removed = new Set();
       let error = null;
-      const changed = new Map();
       cartItems.every(({ cart_item_uid: uid, quantity }) => {
         if (removed.has(uid)) return true;
         const index = requested.findIndex((line) => line.uid === uid);
@@ -470,15 +453,13 @@ export function createCartBackend({
           error = { code: 'COULD_NOT_FIND_CART_ITEM', message: `Could not find cart item with id: ${atob(uid)}.` };
           return false;
         }
-        changed.set(uid, quantity);
+        if (quantity > maxLineQuantity) {
+          error = { code: 'INSUFFICIENT_STOCK', message: `Could not update the product with SKU ${requested[index].sku}: ${overMaximum}` };
+          return false;
+        }
         requested[index].quantity = quantity;
         return true;
       });
-      // The limit applies to the changed quantities; removed lines still count at their stored
-      // quantity, and an update that only removes lines is never over it.
-      const checked = cart.lines
-        .reduce((sum, { uid, quantity }) => sum + (changed.get(uid) ?? quantity), 0);
-      if (!error && changed.size > 0 && checked > maxQuantity) error = tooMany;
       if (!error) cart.lines = requested;
       // Emptying the cart drops its coupons.
       if (!error && requested.length === 0) cart.coupons = [];
@@ -492,15 +473,12 @@ export function createCartBackend({
       };
     },
     // Only addresses Commerce accepts are modeled here; checkout-harness.mjs models the rest.
-    // On a cart over the limit with a line at the limit, Commerce saves the address, then
-    // fails.
     setShippingAddressOnCart: ({ cartId, shippingAddress: { address } }) => {
       const field = 'setShippingAddressesOnCart';
       const { cart, error } = cartForUser(cartId, field);
       if (error) return error;
       cart.shipping = storedShippingAddress(address, cart.shipping);
       settleShipping(cart);
-      if (lineAtLimitOverLimit(cart)) return { ...failure(field, tooMany.message, 'graphql-input'), committed: true };
       return { data: { [field]: { cart: cartJson(cartId, cart.lines) } }, committed: true };
     },
     // Checkout's save when billing is the shipping address: the billing field runs even when
@@ -536,9 +514,6 @@ export function createCartBackend({
           ...failure(field, `Carrier with such method not found: ${carrier}, ${method}`, 'graphql-no-such-entity'),
           committed: true,
         };
-      }
-      if (lineAtLimitOverLimit(cart)) {
-        return invalid(`The shipping information was unable to be saved. Error: "${tooMany.message}"`);
       }
       cart.method = carrier;
       settleShipping(cart);
