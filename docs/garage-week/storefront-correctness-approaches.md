@@ -38,26 +38,26 @@ baseline: it holds the storefront and the Antithesis research notes
    independent source of truth: a fresh Commerce read, a backend commit ledger,
    or a model checked against Commerce.
 5. **Recommended adoption:**
-   - Fast deterministic layers (Hegel in-memory, fast-check scheduler
-     properties, DST address core, Bombadil policy/fixture tests) gate every PR.
-   - Live-sandbox Bombadil campaigns, swarms and Hegel sandbox mode run nightly
-     or on drop-in upgrades.
+   - Fast deterministic layers (Hegel in-memory, DST address core, Bombadil
+     policy/fixture tests) gate every PR.
+   - Short Bombadil runs, targeted at the code a PR changes, run on PRs once
+     Bombadil supports goals.
+   - Long live-sandbox Bombadil campaigns, swarms and Hegel sandbox mode run
+     nightly or on drop-in upgrades.
    - Lean is reserved for protocol design (payments, retries, idempotency).
 
 ## Branches at a glance
 
 | Branch | Tip | PR | Technique | Primary layer | Oracle |
 |---|---|---|---|---|---|
-| [`bombadil-property-testing`](https://github.com/keoko/lab-store/tree/9934355649fc1160565bdf0a8a972bc24f219110/test/bombadil) | `99343556` | #1 | Bombadil: property-based exploration of the real browser, with temporal (LTL) properties | Real storefront in Chromium against the live Commerce sandbox | Fresh, uncached Commerce reads; captured GraphQL responses; visible UI |
-| [`keyboard-checkout-swarms`](https://github.com/keoko/lab-store/tree/1fb8a8ae208f32c0f9dcbc50b5bfc6b42adf49d1/test/bombadil) | `1fb8a8ae` | #5 | Bombadil plus keyboard contracts and swarm testing (action profiles) | Same as above | Same, plus dialog focus/keyboard contract |
+| [`bombadil-property-testing`](https://github.com/keoko/lab-store/tree/8cdf6ab64cb6e06420ddb312b4b8f2f70689452b/test/bombadil) | `8cdf6ab6` | #1 | Bombadil: property-based exploration of the real browser, with temporal (LTL) properties, keyboard contracts and swarm testing | Real storefront in Chromium against the live Commerce sandbox | Fresh, uncached Commerce reads; captured GraphQL responses; visible UI; dialog focus/keyboard contract |
 | [`hegel-property-testing`](https://github.com/keoko/lab-store/tree/1f0fefd9f3849bfb478d6e3861fe88c7fbce9d81/test/hegel) | `1f0fefd9` | #2 | Hegel: stateful property-based testing with shrinking | Real drop-in bundles in a Node `vm` realm (no browser) against an in-memory model or the live sandbox | Hand-written Commerce models, themselves checked against the sandbox |
 | `explore/dst-eds-dropins` | `2512dfeb` | local only | Deterministic simulation testing (DST): seeded workloads, fault injection, replay and minimization | Real EDS page and drop-ins in Playwright against a stateful fake Commerce; pure core in a VM | Backend commit ledger; trusted form intent at `pointerdown` |
 | [`lean-formal-methods`](https://github.com/keoko/lab-store/tree/731778fc529181da6730c880f09da5f4b9c9106b/formal/payment) | `731778fc` | #3 | Lean 4 formal models and proofs, plus characterization of the implementation and browser probes | Abstract protocol models, then VM, JSDOM and Playwright probes | Theorems over all finite traces; counterexamples drive probes |
-| `ralph-loop` | `258090df` | local only | Agent "Ralph loop", with Bombadil and fast-check properties as back pressure | `node:vm` simulation with a `fc.scheduler()` fake `fetch`; Bombadil UI tier | Properties guarded by a hash lock |
 
-`keyboard-checkout-swarms` contains all of `bombadil-property-testing` plus one
-commit. `lean-formal-methods`, `ralph-loop` and `explore/dst-eds-dropins`
-forked from an early Bombadil state; only their unique commits are assessed
+Keyboard contracts and swarms were first developed in `keyboard-checkout-swarms`
+(PR #5, now closed) and are merged into `bombadil-property-testing`.
+`lean-formal-methods` and `explore/dst-eds-dropins` forked from an early Bombadil state; only their unique commits are assessed
 here. Test code is excluded from EDS delivery through `.hlxignore` (`test/*`,
 `formal/`, `*.md`).
 
@@ -149,7 +149,7 @@ npm run test:bombadil:checks   # policy tests and controlled browser fixtures, n
   artifacts. One example is the stale runtime endpoint cached in
   `sessionStorage`, which invalidated early coupon results.
 
-## 2. Keyboard contracts and checkout swarms (PR #5)
+## 2. Keyboard contracts and checkout swarms (PR #1)
 
 **Keyboard mode (`--keyboard`).** Real Enter, Tab and Escape keys on the
 checkout Sign in dialog and the cart Edit dialog. A run must complete a full
@@ -373,66 +373,33 @@ Counterexamples for weakened policies then guide implementation probes:
 - Findings tend to be "safe for shoppers, unsafe for API callers".
 - The probes need a local server, and none of it is in CI.
 
-## 6. Ralph loop: properties as agent back pressure (`ralph-loop`, local)
-
-**Idea.** `ralph/loop.sh N` reruns a coding agent with fresh context on
-`PROMPT.md`, one `fix_plan.md` item per pass. Properties provide the back
-pressure, in tiers:
-
-| Tier | When | Deterministic |
-|---|---|---|
-| Lint, policy tests and seeded fast-check scheduler properties (seconds) | Every pass | Yes |
-| Random-seed fast-check exploration (2,000 runs) | After each commit | Replayable from the report |
-| One-minute live Bombadil run | After each commit | No |
-
-**Guardrails.**
-- `properties.lock` hashes the tests, configs and loop files; the guard runs
-  before and after every pass.
-- Agent writes to protected paths, and git/gh commands, are denied.
-- The loop refuses `main`.
-- A pass that checks off an item whose property still fails is rejected; three
-  rejections stop the loop.
-- In CI, PRs touching guarded files need a `properties-reviewed` label.
-
-**Results.**
-- **Fixed:** the agent fixed one real defect in a single pass. A context
-  change during the first render of `product-recommendations` was dropped
-  (`a5ce66a6`); a human accepted the fix and made the property blocking.
-- **Flagged:** the agent spotted a replay-scoping bug in the harness.
-- **Still open:** cart staleness after a lost response.
-
-**Pros:** fast, replayable scheduler properties; a credible anti-cheating
-design; shows properties can be an executable spec for agents.
-**Cons:** n = 1. The drop-ins are off-limits, so it can't fix the main class of
-defects. It depends on hand-written properties.
-
 ---
 
 ## Comparison
 
-| Dimension | Bombadil (+keyboard/swarms) | Hegel | DST | Lean | Ralph loop |
-|---|---|---|---|---|---|
-| What runs | Real page, real drop-ins, real Commerce | Real drop-in bundles, no DOM | Real page and drop-ins, fake Commerce | Abstract models, then probes | Storefront modules in a VM, plus Bombadil |
-| Finds shopper-reachable bugs | **Best** | Indirect: API level | Good: real UI and intent | Weak: mostly API-only | Limited |
-| Finds drop-in protocol bugs | Symptoms only | **Best** | Good, with A/B builds | Good for designs | No |
-| Determinism and replay | Best effort | Seeded, shrinking | Seeded, replay and minimize | Proofs are total | Seeded fast-check |
-| Speed | Minutes | ~30 s (in-memory) | Seconds (core) to minutes (browser) | `lake build` plus seconds | Seconds per pass |
-| External dependencies | Sandbox, local server, test data | None; sandbox optional | None (Playwright only) | Lean toolchain; server for probes | Agent CLI; sandbox for the UI tier |
-| Oracle cost | Medium: fresh reads, careful synchronization | High: Commerce models | Medium-high: fake backend | High: formal models | Low: reuses properties |
-| Maintenance risk | Selectors, timing, sandbox drift | Model drift, bundle rewriting | Fake backend and drop-in drift | Model–code drift | Prompt and guard upkeep |
-| CI fit | Fixtures on PRs; campaigns nightly | **PR gate** plus weekly canary | PR (core), nightly (browser) | Proofs in CI if Lean is installed | Guard workflow only |
-| Primary audience | Storefront teams, QA | Drop-in developers | Drop-in and storefront developers | Platform and payments architects | Teams automating fixes |
+| Dimension | Bombadil (+keyboard/swarms) | Hegel | DST | Lean |
+|---|---|---|---|---|
+| What runs | Real page, real drop-ins, real Commerce | Real drop-in bundles, no DOM | Real page and drop-ins, fake Commerce | Abstract models, then probes |
+| Finds shopper-reachable bugs | **Best** | Indirect: API level | Good: real UI and intent | Weak: mostly API-only |
+| Finds drop-in protocol bugs | Symptoms only | **Best** | Good, with A/B builds | Good for designs |
+| Determinism and replay | Best effort | Seeded, shrinking | Seeded, replay and minimize | Proofs are total |
+| Speed | Minutes | ~30 s (in-memory) | Seconds (core) to minutes (browser) | `lake build` plus seconds |
+| External dependencies | Sandbox, local server, test data | None; sandbox optional | None (Playwright only) | Lean toolchain; server for probes |
+| Oracle cost | Medium: fresh reads, careful synchronization | High: Commerce models | Medium-high: fake backend | High: formal models |
+| Maintenance risk | Selectors, timing, sandbox drift | Model drift, bundle rewriting | Fake backend and drop-in drift | Model–code drift |
+| CI fit | Fixtures on PRs (goal-targeted runs once available); campaigns nightly | **PR gate** plus weekly canary | PR (core), nightly (browser) | Proofs in CI if Lean is installed |
+| Primary audience | Storefront teams, QA | Drop-in developers | Drop-in and storefront developers | Platform and payments architects |
 
 ### Corroborated defects
 
-| Defect class | Bombadil/Swarms | Hegel | DST | Lean | Ralph |
-|---|---|---|---|---|---|
-| Rejected address save not shown; Place Order uses the old value | ✔ live | ✔ (partial commit; saved with error) | ✔ offline, with fix | — | — |
-| Stale state after a lost response | ✔ PDP live | ✔ model | ✔ offline | ✔ payment retry | open item |
-| Reordered or stale refresh overwrites newer state | — | ✔ sandbox | ✔ shipping, offline | ✔ effect lag | — |
-| Place Order racing a pending save | ✔ email (automated click) | — | ✔ intent oracle | ✔ same-task only | — |
-| Form validation looser than Commerce | ✔ email, phone, whitespace | ✔ login emails | — | — | — |
-| Rejected method keeps the stale UI | fixtures only | ✔ sandbox `todo` | — | — | — |
+| Defect class | Bombadil/Swarms | Hegel | DST | Lean |
+|---|---|---|---|---|
+| Rejected address save not shown; Place Order uses the old value | ✔ live | ✔ (partial commit; saved with error) | ✔ offline, with fix | — |
+| Stale state after a lost response | ✔ PDP live | ✔ model | ✔ offline | ✔ payment retry |
+| Reordered or stale refresh overwrites newer state | — | ✔ sandbox | ✔ shipping, offline | ✔ effect lag |
+| Place Order racing a pending save | ✔ email (automated click) | — | ✔ intent oracle | ✔ same-task only |
+| Form validation looser than Commerce | ✔ email, phone, whitespace | ✔ login emails | — | — |
+| Rejected method keeps the stale UI | fixtures only | ✔ sandbox `todo` | — | — |
 
 Root cause in almost every row: **the drop-ins have no explicit outcome,
 ordering or reconciliation for mutations.** After a failure, a partial success
@@ -452,7 +419,7 @@ re-read.
   known-gap tests as tripwires. A gap that starts passing means the drop-in
   fixed it, so the workaround can be removed.
 - **Custom integration code** (save coordinators, after-hooks, payment
-  callbacks): seeded simulation with a virtual scheduler (DST or fast-check)
+  callbacks): seeded simulation with a virtual scheduler (as in DST)
   is the cheapest way to cover interleavings.
 - **Write properties, not scripts:**
   - "every backend error is followed by visible feedback";
@@ -506,8 +473,8 @@ re-read.
    proposal, the shipping refresh fencing, and Hegel's 14 gaps as reproducers.
    Highest leverage, because it removes the root cause behind most findings.
 2. **Wire CI:**
-   - merge the deterministic suites (Hegel, DST core, Bombadil fixtures,
-     fast-check) as PR gates;
+   - merge the deterministic suites (Hegel, DST core, Bombadil fixtures) as
+     PR gates;
    - add a nightly sandbox job for Bombadil campaigns and swarms, with
      artifact upload kept private.
 3. **Package the properties** as a reusable kit for any EDS Commerce
@@ -519,33 +486,47 @@ re-read.
    - test ambiguous order responses and duplicate-order idempotency (fake
      payment only);
    - cover real mobile devices for the Place Order gate.
-5. **Unify the harnesses:**
+5. **Goal-directed Bombadil runs.** Bombadil's author
+   [describes upcoming *goals*](https://x.com/owickstrom/status/2123776607290634732)
+   that steer a run towards targets such as JS functions or URLs:
+   - **PRs and local dev:** short runs aimed at what the PR changed. A script
+     or a cheap LLM maps the diff to goals; for example, a change to the
+     checkout block becomes "reach the address form and save it".
+   - **Nightly:** longer exploratory runs that refine the model, so future PR
+     runs are better targeted.
+
+   This addresses the main weakness of today's runs: random exploration is
+   shallow. One 5-minute `navigation` swarm campaign made about 5 UI
+   transitions a minute and reached no order. Bombadil 0.8.0 has no goals
+   yet; until it does, a script can pick `--scope` and `--swarm-profile` from
+   `git diff`.
+6. **Unify the harnesses:**
    - run Bombadil specs against DST's fake backend for deterministic replay of
      live findings;
    - feed Hegel's shrunk API traces into DST's browser pilot to check UI
      reachability.
-6. **Broaden the domains:** taxes, multiple coupons and price rules,
+7. **Broaden the domains:** taxes, multiple coupons and price rules,
    customizable options, B2B checkout, discounted order submission, and
    multi-tab sessions. The Antithesis research already lists the contracts for
    these (`antithesis/scratchbook/property-catalog.md`).
-7. **Antithesis:** package the three-container topology from the research
+8. **Antithesis:** package the three-container topology from the research
    (storefront, fake Commerce, browser driver) to get hosted deterministic
    exploration with fault injection.
-8. **Agent loops:** repeat the Ralph experiment on more items, measure accepted
-   fixes against rejected passes, and give agents DST and Hegel as back
-   pressure for drop-in candidates.
+9. **Agent loops:** use these properties as back pressure for coding agents:
+   an agent's fix is accepted only if the properties still pass. Give agents
+   DST and Hegel as back pressure for drop-in candidates.
 
 ## Evidence provenance
 
 - Pushed branches link to pinned commits above. `explore/dst-eds-dropins`
-  (`2512dfeb`) and `ralph-loop` (`258090df`) exist only in the author's local
-  clone.
+  (`2512dfeb`) exists only in the author's local clone. An earlier
+  `ralph-loop` experiment (a coding-agent loop with properties as back
+  pressure) was dropped and its branch deleted, so it is not assessed.
 - Findings are taken from each branch's README, PR description and commits:
   - `test/bombadil/README.md`
   - `test/hegel/README.md`
   - `test/simulation/README.md` and `checkout-dropin-integration.md`
   - `formal/payment/README.md`
-  - `ralph/README.md`
 - Bombadil live results come from local runs on 2026-12-01..03 (artifacts in
   the gitignored `.bombadil/`).
 - Each PR's README was checked against its branch code on 2026-12-03 and
