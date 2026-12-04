@@ -130,6 +130,8 @@ export function getSearchStateFromUrl(url) {
 export function applySearchStateToUrl(url, request) {
   if (request?.phrase) {
     url.searchParams.set('q', request.phrase);
+  } else if (request?.phrase === '') {
+    url.searchParams.delete('q');
   }
   if (request?.currentPage) {
     url.searchParams.set('page', String(request.currentPage));

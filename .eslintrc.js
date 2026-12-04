@@ -29,6 +29,21 @@ module.exports = {
   },
   overrides: [
     {
+      files: ['test/unit/*.mjs'],
+      env: { node: true },
+    },
+    {
+      files: ['test/bombadil/*.mjs'],
+      env: { node: true },
+      rules: {
+        'import/extensions': ['error', { js: 'always', mjs: 'always' }],
+        // Bombadil resolves these type-only package exports in its own runtime.
+        'import/no-unresolved': ['error', {
+          ignore: ['^@antithesishq/bombadil(?:/browser(?:/defaults/(?:actions|properties))?)?$'],
+        }],
+      },
+    },
+    {
       files: ['build.mjs'],
       rules: {
         'import/no-extraneous-dependencies': 'off',

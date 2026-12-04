@@ -17,3 +17,5 @@ scripts/__dropins__/**/*.map
 !AGENTS.md
 
 .scout/
+.bombadil/
+.playwright-mcp/
